@@ -1,0 +1,3921 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shans Coffee Management System</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+    body {
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: #FAF8F5;
+      color: #2B1E16;
+    }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* Pengaturan Cetak Struk Thermal 58mm (Area Efektif 48mm / 32 Karakter) */
+    @media print {
+      @page {
+        size: 58mm auto;
+        margin: 0mm;
+      }
+      html, body {
+        width: 58mm !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #FFFFFF !important;
+        color: #000000 !important;
+      }
+      body * {
+        visibility: hidden !important;
+      }
+      #thermal-print-area, #thermal-print-area * {
+        visibility: visible !important;
+      }
+      #thermal-print-area {
+        position: fixed !important;
+        left: 0 !important;
+        top: 0 !important;
+        width: 48mm !important;
+        max-width: 48mm !important;
+        padding: 2mm 1mm !important;
+        margin: 0 !important;
+        background: #FFFFFF !important;
+        color: #000000 !important;
+        font-family: 'Courier New', Courier, monospace !important;
+        font-size: 10px !important;
+        line-height: 1.25 !important;
+        box-shadow: none !important;
+        border: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo, useRef } = React;
+
+    // =========================================================================
+    // KONFIGURASI SINKRONISASI GOOGLE SPREADSHEET (APPS SCRIPT WEB APP)
+    // =========================================================================
+    const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbwxYPHFQU-KPG4UoG40BMAE5HKNVqk05xEnGaSslMkeza93XNpqh4f7fMLcFx4iXcqWDA/exec";
+    const STORAGE_KEY = "shans_coffee_erp_v3";
+
+    const todayStr = () => {
+      const d = new Date();
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd}`;
+    };
+
+    const daysAgoStr = (n) => {
+      const d = new Date();
+      d.setDate(d.getDate() - n);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      return `${yyyy}-${mm}-${dd}`;
+    };
+
+    const formatRp = (val) => {
+      const num = Number(val) || 0;
+      return "Rp " + Math.round(num).toLocaleString("id-ID");
+    };
+
+    const makePlaceholderImg = (label, bg = "#4A2C1D") => {
+      const text = encodeURIComponent((label || "SC").slice(0, 14));
+      const color = encodeURIComponent(bg);
+      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='220'><rect width='100%25' height='100%25' fill='${color}'/><circle cx='150' cy='90' r='36' fill='%23C89B63' fill-opacity='0.25'/><text x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='%23FAF8F5' font-family='sans-serif' font-size='18' font-weight='bold'>${text}</text></svg>`;
+    };
+
+    // =========================================================================
+    // DATA AWAL (INITIAL STATE) SHANS COFFEE
+    // =========================================================================
+    const INITIAL_DATA = {
+      settings: {
+        storeName: "SHANS COFFEE",
+        tagline: "Specialty Coffee & Kitchen",
+        address: "Ngasem, Kab. Kediri",
+        phone: "0812-3456-7890",
+        receiptFooter: "Terima kasih sudah ngopi di Shans Coffee!",
+        logoUrl: makePlaceholderImg("SHANS COFFEE", "#3C2415"),
+        dailyRevenueTarget: 1500000,
+        gasWebAppUrl: DEFAULT_GAS_URL,
+        profitSplit: {
+          ownerSalaryPct: 40,
+          depreciationPct: 15,
+          operationalPct: 25
+        }
+      },
+      categories: [
+        { id: "cat-sig", name: "Signature" },
+        { id: "cat-cof", name: "Coffee" },
+        { id: "cat-non", name: "Non Coffee" },
+        { id: "cat-cho", name: "Chocolate" },
+        { id: "cat-tea", name: "Tea" },
+        { id: "cat-bot", name: "Bottled Coffee" },
+        { id: "cat-snk", name: "Snack" },
+        { id: "cat-add", name: "Add-on" }
+      ],
+      packagingTypes: ["Cup 400ml", "Botol 250ml", "Botol 1000ml", "Regular"],
+      ingredients: [
+        { id: "ing-esp", code: "BHN-001", name: "Espresso Blend 50:50", category: "Kopi", packUnit: "Pouch 1000gr", packQty: 1000, packPrice: 165000, unit: "gr", stock: 4200, minStock: 1000 },
+        { id: "ing-milk", code: "BHN-002", name: "Susu UHT Full Cream", category: "Dairy", packUnit: "Karton 1000ml", packQty: 1000, packPrice: 19500, unit: "ml", stock: 14000, minStock: 3000 },
+        { id: "ing-evap", code: "BHN-003", name: "Susu Evaporasi", category: "Dairy", packUnit: "Kaleng 380gr", packQty: 380, packPrice: 15500, unit: "gr", stock: 2800, minStock: 760 },
+        { id: "ing-aren", code: "BHN-004", name: "Gula Aren Cair", category: "Pemanis", packUnit: "Jerigen 1000ml", packQty: 1000, packPrice: 32000, unit: "ml", stock: 3500, minStock: 1000 },
+        { id: "ing-bsc", code: "BHN-005", name: "Sirup Butterscotch", category: "Sirup", packUnit: "Botol 750ml", packQty: 750, packPrice: 88000, unit: "ml", stock: 1850, minStock: 500 },
+        { id: "ing-whip", code: "BHN-006", name: "Whipped Cream Powder", category: "Topping", packUnit: "Pouch 500gr", packQty: 500, packPrice: 54000, unit: "gr", stock: 1200, minStock: 300 },
+        { id: "ing-choc", code: "BHN-007", name: "Dark Choco Powder", category: "Powder", packUnit: "Pouch 1000gr", packQty: 1000, packPrice: 92000, unit: "gr", stock: 2100, minStock: 500 },
+        { id: "ing-mat", code: "BHN-008", name: "Pure Matcha Powder", category: "Powder", packUnit: "Pouch 500gr", packQty: 500, packPrice: 115000, unit: "gr", stock: 850, minStock: 250 },
+        { id: "ing-lyc", code: "BHN-009", name: "Sirup & Buah Lychee", category: "Buah/Sirup", packUnit: "Kaleng 565gr", packQty: 565, packPrice: 28000, unit: "gr", stock: 1600, minStock: 500 },
+        { id: "ing-ice", code: "BHN-010", name: "Es Batu Kristal", category: "Es", packUnit: "Karung 10000gr", packQty: 10000, packPrice: 12000, unit: "gr", stock: 25000, minStock: 5000 },
+        { id: "ing-cup", code: "PKG-001", name: "Cup 400ml + Lid + Sedotan", category: "Packaging", packUnit: "Slop 50pcs", packQty: 50, packPrice: 42500, unit: "pcs", stock: 240, minStock: 60 },
+        { id: "ing-b250", code: "PKG-002", name: "Botol Kale 250ml + Segel", category: "Packaging", packUnit: "Bal 50pcs", packQty: 50, packPrice: 65000, unit: "pcs", stock: 95, minStock: 30 },
+        { id: "ing-b1000", code: "PKG-003", name: "Botol 1000ml + Tutup Segel", category: "Packaging", packUnit: "Bal 25pcs", packQty: 25, packPrice: 72500, unit: "pcs", stock: 38, minStock: 15 },
+        { id: "ing-box", code: "PKG-004", name: "Paper Bowl / Box Makanan", category: "Packaging", packUnit: "Pack 50pcs", packQty: 50, packPrice: 47500, unit: "pcs", stock: 110, minStock: 30 },
+        { id: "ing-rice", code: "BHN-011", name: "Beras Premium & Bumbu", category: "Kitchen", packUnit: "Pack 5000gr", packQty: 5000, packPrice: 78000, unit: "gr", stock: 9500, minStock: 2000 }
+      ],
+      menus: [
+        {
+          id: "menu-1",
+          sku: "SC-SIG-01",
+          name: "Kopi Susu Gula Aren",
+          categoryId: "cat-sig",
+          requirePackaging: true,
+          image: makePlaceholderImg("Gula Aren", "#4E2E1E"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 18000, GoFood: 22000, GrabFood: 22000, ShopeeFood: 21500 } },
+            { packaging: "Botol 250ml", prices: { Offline: 20000, GoFood: 24000, GrabFood: 24000, ShopeeFood: 23500 } },
+            { packaging: "Botol 1000ml", prices: { Offline: 68000, GoFood: 82000, GrabFood: 82000, ShopeeFood: 80000 } }
+          ]
+        },
+        {
+          id: "menu-2",
+          sku: "SC-SIG-02",
+          name: "Butterscotch Cream Latte",
+          categoryId: "cat-sig",
+          requirePackaging: true,
+          image: makePlaceholderImg("Butterscotch", "#7C4A27"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 22000, GoFood: 27000, GrabFood: 27000, ShopeeFood: 26500 } },
+            { packaging: "Botol 250ml", prices: { Offline: 24000, GoFood: 29000, GrabFood: 29000, ShopeeFood: 28500 } }
+          ]
+        },
+        {
+          id: "menu-3",
+          sku: "SC-SIG-03",
+          name: "Mont Blanc Cold Foam",
+          categoryId: "cat-sig",
+          requirePackaging: true,
+          image: makePlaceholderImg("Mont Blanc", "#5A3825"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 24000, GoFood: 29000, GrabFood: 29000, ShopeeFood: 28500 } }
+          ]
+        },
+        {
+          id: "menu-4",
+          sku: "SC-COF-01",
+          name: "Iced Americano",
+          categoryId: "cat-cof",
+          requirePackaging: true,
+          image: makePlaceholderImg("Americano", "#2C1B12"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 15000, GoFood: 18500, GrabFood: 18500, ShopeeFood: 18000 } },
+            { packaging: "Botol 1000ml", prices: { Offline: 52000, GoFood: 64000, GrabFood: 64000, ShopeeFood: 62000 } }
+          ]
+        },
+        {
+          id: "menu-5",
+          sku: "SC-COF-02",
+          name: "Lychee Americano",
+          categoryId: "cat-cof",
+          requirePackaging: true,
+          image: makePlaceholderImg("Lychee Cof", "#8C4A32"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 20000, GoFood: 24500, GrabFood: 24500, ShopeeFood: 24000 } }
+          ]
+        },
+        {
+          id: "menu-6",
+          sku: "SC-NON-01",
+          name: "Matcha Cream Latte",
+          categoryId: "cat-non",
+          requirePackaging: true,
+          image: makePlaceholderImg("Matcha Latte", "#4B6B3C"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 21000, GoFood: 25500, GrabFood: 25500, ShopeeFood: 25000 } },
+            { packaging: "Botol 250ml", prices: { Offline: 23000, GoFood: 28000, GrabFood: 28000, ShopeeFood: 27500 } }
+          ]
+        },
+        {
+          id: "menu-7",
+          sku: "SC-CHO-01",
+          name: "Belgian Dark Chocolate",
+          categoryId: "cat-cho",
+          requirePackaging: true,
+          image: makePlaceholderImg("Dark Choco", "#3B2219"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 20000, GoFood: 24500, GrabFood: 24500, ShopeeFood: 24000 } },
+            { packaging: "Botol 250ml", prices: { Offline: 22000, GoFood: 27000, GrabFood: 27000, ShopeeFood: 26500 } }
+          ]
+        },
+        {
+          id: "menu-8",
+          sku: "SC-SNK-01",
+          name: "Nasi Gila Shans",
+          categoryId: "cat-snk",
+          requirePackaging: false,
+          image: makePlaceholderImg("Nasi Gila", "#9A5B25"),
+          variants: [
+            { packaging: "Regular", prices: { Offline: 22000, GoFood: 27000, GrabFood: 27000, ShopeeFood: 26500 } }
+          ]
+        }
+      ],
+      recipes: [
+        {
+          id: "rcp-1",
+          menuId: "menu-1",
+          packaging: "Cup 400ml",
+          notes: "Ekstrak 36ml double shot espresso, tuang gula aren di dasar cup, masukkan es batu penuh lalu susu UHT dingin.",
+          items: [
+            { ingredientId: "ing-esp", qty: 18 },
+            { ingredientId: "ing-milk", qty: 140 },
+            { ingredientId: "ing-aren", qty: 30 },
+            { ingredientId: "ing-ice", qty: 140 },
+            { ingredientId: "ing-cup", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-2",
+          menuId: "menu-1",
+          packaging: "Botol 250ml",
+          notes: "Campur espresso dingin, susu UHT, susu evaporasi, dan gula aren. Isi penuh botol 250ml tanpa es batu.",
+          items: [
+            { ingredientId: "ing-esp", qty: 20 },
+            { ingredientId: "ing-milk", qty: 165 },
+            { ingredientId: "ing-evap", qty: 25 },
+            { ingredientId: "ing-aren", qty: 35 },
+            { ingredientId: "ing-b250", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-3",
+          menuId: "menu-1",
+          packaging: "Botol 1000ml",
+          notes: "Takaran 4x porsi botol 250ml untuk stok kulkas 3-4 hari.",
+          items: [
+            { ingredientId: "ing-esp", qty: 80 },
+            { ingredientId: "ing-milk", qty: 660 },
+            { ingredientId: "ing-evap", qty: 100 },
+            { ingredientId: "ing-aren", qty: 140 },
+            { ingredientId: "ing-b1000", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-4",
+          menuId: "menu-2",
+          packaging: "Cup 400ml",
+          notes: "Aduk sirup butterscotch dengan susu dingin, tuang espresso lalu beri lapisan whipped cream di atas.",
+          items: [
+            { ingredientId: "ing-esp", qty: 18 },
+            { ingredientId: "ing-milk", qty: 130 },
+            { ingredientId: "ing-bsc", qty: 25 },
+            { ingredientId: "ing-whip", qty: 15 },
+            { ingredientId: "ing-ice", qty: 130 },
+            { ingredientId: "ing-cup", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-5",
+          menuId: "menu-4",
+          packaging: "Cup 400ml",
+          notes: "Double shot espresso 36ml dituang perlahan di atas air dingin dan es batu.",
+          items: [
+            { ingredientId: "ing-esp", qty: 18 },
+            { ingredientId: "ing-ice", qty: 160 },
+            { ingredientId: "ing-cup", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-6",
+          menuId: "menu-5",
+          packaging: "Cup 400ml",
+          notes: "Masukkan 2 buah leci + sirupnya, es batu, air dingin, lalu float double espresso.",
+          items: [
+            { ingredientId: "ing-esp", qty: 18 },
+            { ingredientId: "ing-lyc", qty: 45 },
+            { ingredientId: "ing-ice", qty: 150 },
+            { ingredientId: "ing-cup", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-7",
+          menuId: "menu-6",
+          packaging: "Cup 400ml",
+          notes: "Whisk 8gr pure matcha dengan 30ml air hangat 70C hingga larut, tuang di atas susu UHT dingin.",
+          items: [
+            { ingredientId: "ing-mat", qty: 8 },
+            { ingredientId: "ing-milk", qty: 150 },
+            { ingredientId: "ing-aren", qty: 15 },
+            { ingredientId: "ing-ice", qty: 140 },
+            { ingredientId: "ing-cup", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-8",
+          menuId: "menu-7",
+          packaging: "Cup 400ml",
+          notes: "Larutkan dark choco powder dengan sedikit air panas, aduk dengan susu UHT dan evaporasi.",
+          items: [
+            { ingredientId: "ing-choc", qty: 25 },
+            { ingredientId: "ing-milk", qty: 140 },
+            { ingredientId: "ing-evap", qty: 20 },
+            { ingredientId: "ing-ice", qty: 140 },
+            { ingredientId: "ing-cup", qty: 1 }
+          ]
+        },
+        {
+          id: "rcp-9",
+          menuId: "menu-8",
+          packaging: "Regular",
+          notes: "Tumis sosis, bakso, telur orak-arik dengan bumbu pedas manis di atas nasi putih hangat.",
+          items: [
+            { ingredientId: "ing-rice", qty: 250 },
+            { ingredientId: "ing-box", qty: 1 }
+          ]
+        }
+      ],
+      stockLogs: [
+        { id: "log-1", date: daysAgoStr(2), ingredientId: "ing-milk", type: "IN", qty: 6000, note: "Restock Susu UHT" },
+        { id: "log-2", date: daysAgoStr(1), ingredientId: "ing-esp", type: "IN", qty: 2000, note: "Roastery Gunung Kawi 50:50" },
+        { id: "log-3", date: todayStr(), ingredientId: "ing-ice", type: "OUT", qty: 1500, note: "Kalibrasi & Es Pendingin" }
+      ],
+      transactions: [
+        {
+          id: "TRX-261205-001",
+          date: todayStr(),
+          time: "09:15",
+          channel: "Offline",
+          paymentMethod: "QRIS",
+          discount: 0,
+          cashReceived: 40000,
+          items: [
+            { menuId: "menu-1", menuName: "Kopi Susu Gula Aren", categoryId: "cat-sig", packaging: "Cup 400ml", iceLevel: "Normal", sugarLevel: "Normal", qty: 2, price: 18000, hpp: 5987 }
+          ]
+        },
+        {
+          id: "TRX-261205-002",
+          date: todayStr(),
+          time: "11:40",
+          channel: "GoFood",
+          paymentMethod: "E-Wallet",
+          discount: 3000,
+          cashReceived: 75000,
+          items: [
+            { menuId: "menu-2", menuName: "Butterscotch Cream Latte", categoryId: "cat-sig", packaging: "Cup 400ml", iceLevel: "Less", sugarLevel: "Less", qty: 2, price: 27000, hpp: 10945 },
+            { menuId: "menu-1", menuName: "Kopi Susu Gula Aren", categoryId: "cat-sig", packaging: "Botol 250ml", iceLevel: "No", sugarLevel: "Normal", qty: 1, price: 24000, hpp: 9957 }
+          ]
+        },
+        {
+          id: "TRX-261205-003",
+          date: todayStr(),
+          time: "14:20",
+          channel: "Offline",
+          paymentMethod: "Tunai",
+          discount: 2000,
+          cashReceived: 100000,
+          items: [
+            { menuId: "menu-1", menuName: "Kopi Susu Gula Aren", categoryId: "cat-sig", packaging: "Botol 1000ml", iceLevel: "No", sugarLevel: "Normal", qty: 1, price: 68000, hpp: 33528 },
+            { menuId: "menu-8", menuName: "Nasi Gila Shans", categoryId: "cat-snk", packaging: "Regular", iceLevel: "No", sugarLevel: "No", qty: 1, price: 22000, hpp: 4850 }
+          ]
+        },
+        {
+          id: "TRX-261204-001",
+          date: daysAgoStr(1),
+          time: "16:10",
+          channel: "GrabFood",
+          paymentMethod: "E-Wallet",
+          discount: 5000,
+          cashReceived: 92000,
+          items: [
+            { menuId: "menu-6", menuName: "Matcha Cream Latte", categoryId: "cat-non", packaging: "Cup 400ml", iceLevel: "Normal", sugarLevel: "Less", qty: 2, price: 25500, hpp: 6263 },
+            { menuId: "menu-7", menuName: "Belgian Dark Chocolate", categoryId: "cat-cho", packaging: "Cup 400ml", iceLevel: "Normal", sugarLevel: "Normal", qty: 1, price: 24500, hpp: 6864 },
+            { menuId: "menu-4", menuName: "Iced Americano", categoryId: "cat-cof", packaging: "Cup 400ml", iceLevel: "Normal", sugarLevel: "No", qty: 1, price: 18500, hpp: 4012 }
+          ]
+        },
+        {
+          id: "TRX-261203-001",
+          date: daysAgoStr(2),
+          time: "19:05",
+          channel: "Offline",
+          paymentMethod: "QRIS",
+          discount: 0,
+          cashReceived: 58000,
+          items: [
+            { menuId: "menu-5", menuName: "Lychee Americano", categoryId: "cat-cof", packaging: "Cup 400ml", iceLevel: "Normal", sugarLevel: "Normal", qty: 2, price: 20000, hpp: 6229 },
+            { menuId: "menu-1", menuName: "Kopi Susu Gula Aren", categoryId: "cat-sig", packaging: "Cup 400ml", iceLevel: "Less", sugarLevel: "Less", qty: 1, price: 18000, hpp: 5987 }
+          ]
+        }
+      ]
+    };
+
+    // =========================================================================
+    // HELPER KALKULASI HPP & RESOLUSI NAMA BAHAN BAKU
+    // =========================================================================
+    function getIngredientUnitCost(ing) {
+      if (!ing) return 0;
+      const qty = Number(ing.packQty) || 1;
+      const price = Number(ing.packPrice) || 0;
+      return price / qty;
+    }
+
+    function resolveRecipeIngredient(item, ingredientsList) {
+      const list = Array.isArray(ingredientsList) ? ingredientsList : [];
+      let found = list.find((i) => i.id === item.ingredientId);
+      if (!found && item.ingredientCode) {
+        found = list.find((i) => i.code === item.ingredientCode);
+      }
+      if (!found && item.ingredientName) {
+        found = list.find((i) => i.name.toLowerCase() === item.ingredientName.toLowerCase());
+      }
+      if (!found) {
+        found = INITIAL_DATA.ingredients.find((i) => i.id === item.ingredientId);
+      }
+      if (found) {
+        return {
+          ...found,
+          unitCost: getIngredientUnitCost(found)
+        };
+      }
+      return {
+        id: item.ingredientId || "unknown",
+        code: item.ingredientCode || "BHN-?",
+        name: item.ingredientName || "Bahan Tidak Ditemukan",
+        category: "Umum",
+        unit: item.unit || "gr",
+        packQty: 1,
+        packPrice: 0,
+        stock: 0,
+        minStock: 0,
+        unitCost: 0
+      };
+    }
+
+    function computeRecipeHPP(recipe, ingredientsList) {
+      if (!recipe || !Array.isArray(recipe.items)) return 0;
+      return recipe.items.reduce((sum, item) => {
+        const ing = resolveRecipeIngredient(item, ingredientsList);
+        return sum + (Number(item.qty) || 0) * ing.unitCost;
+      }, 0);
+    }
+
+    // =========================================================================
+    // HELPER FORMAT STRUK THERMAL 58MM (32 KARAKTER PER BARIS)
+    // =========================================================================
+    function padLine32(left, right) {
+      const l = String(left || "");
+      const r = String(right || "");
+      const spaceCount = 32 - l.length - r.length;
+      if (spaceCount >= 1) return l + " ".repeat(spaceCount) + r;
+      return (l.slice(0, Math.max(0, 31 - r.length)) + " " + r).slice(0, 32);
+    }
+
+    function centerLine32(text) {
+      const s = String(text || "").slice(0, 32);
+      const leftPad = Math.max(0, Math.floor((32 - s.length) / 2));
+      return " ".repeat(leftPad) + s;
+    }
+
+    function buildThermalReceiptText(trx, settings) {
+      const lineDash = "-".repeat(32);
+      const lineEq = "=".repeat(32);
+      const lines = [];
+      lines.push(centerLine32((settings.storeName || "SHANS COFFEE").toUpperCase()));
+      if (settings.tagline) lines.push(centerLine32(settings.tagline));
+      if (settings.address) lines.push(centerLine32(settings.address));
+      if (settings.phone) lines.push(centerLine32("WA: " + settings.phone));
+      lines.push(lineEq);
+      lines.push(padLine32("No: " + trx.id.slice(-10), trx.time || ""));
+      lines.push(padLine32("Tgl: " + trx.date, trx.channel || "Offline"));
+      lines.push(padLine32("Bayar: " + (trx.paymentMethod || "Tunai"), ""));
+      lines.push(lineDash);
+
+      let subtotal = 0;
+      (trx.items || []).forEach((it) => {
+        const lineTotal = (Number(it.price) || 0) * (Number(it.qty) || 0);
+        subtotal += lineTotal;
+        const pkgLabel = it.packaging && it.packaging !== "Regular" ? ` (${it.packaging})` : "";
+        const title = `${it.menuName}${pkgLabel}`;
+        lines.push(title.slice(0, 32));
+        if (title.length > 32) lines.push(title.slice(32, 64));
+        const optParts = [];
+        if (it.iceLevel && it.iceLevel !== "Normal") optParts.push(`Ice:${it.iceLevel}`);
+        if (it.sugarLevel && it.sugarLevel !== "Normal") optParts.push(`Sugar:${it.sugarLevel}`);
+        if (optParts.length > 0) {
+          lines.push(("  [" + optParts.join(", ") + "]").slice(0, 32));
+        }
+        const leftQty = `  ${it.qty} x ${Number(it.price).toLocaleString("id-ID")}`;
+        const rightSub = Number(lineTotal).toLocaleString("id-ID");
+        lines.push(padLine32(leftQty, rightSub));
+      });
+
+      const discount = Number(trx.discount) || 0;
+      const grandTotal = Math.max(0, subtotal - discount);
+      const paid = Number(trx.cashReceived) || grandTotal;
+      const change = Math.max(0, paid - grandTotal);
+
+      lines.push(lineDash);
+      lines.push(padLine32("Subtotal", "Rp " + subtotal.toLocaleString("id-ID")));
+      if (discount > 0) {
+        lines.push(padLine32("Diskon", "-Rp " + discount.toLocaleString("id-ID")));
+      }
+      lines.push(padLine32("TOTAL", "Rp " + grandTotal.toLocaleString("id-ID")));
+      lines.push(padLine32("Bayar (" + trx.paymentMethod + ")", "Rp " + paid.toLocaleString("id-ID")));
+      if (trx.paymentMethod === "Tunai") {
+        lines.push(padLine32("Kembali", "Rp " + change.toLocaleString("id-ID")));
+      }
+      lines.push(lineEq);
+      if (settings.receiptFooter) {
+        const words = settings.receiptFooter.split(" ");
+        let cur = "";
+        words.forEach((w) => {
+          if ((cur + " " + w).trim().length <= 32) {
+            cur = (cur + " " + w).trim();
+          } else {
+            lines.push(centerLine32(cur));
+            cur = w;
+          }
+        });
+        if (cur) lines.push(centerLine32(cur));
+      }
+      lines.push("\n\n");
+      return lines.join("\n");
+    }
+
+    // =========================================================================
+    // APLIKASI UTAMA
+    // =========================================================================
+    function App() {
+      const [data, setData] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            return {
+              ...INITIAL_DATA,
+              ...parsed,
+              settings: { ...INITIAL_DATA.settings, ...(parsed.settings || {}) },
+              ingredients: Array.isArray(parsed.ingredients) && parsed.ingredients.length ? parsed.ingredients : INITIAL_DATA.ingredients,
+              menus: Array.isArray(parsed.menus) && parsed.menus.length ? parsed.menus : INITIAL_DATA.menus,
+              recipes: Array.isArray(parsed.recipes) && parsed.recipes.length ? parsed.recipes : INITIAL_DATA.recipes,
+              categories: Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : INITIAL_DATA.categories,
+              transactions: Array.isArray(parsed.transactions) ? parsed.transactions : INITIAL_DATA.transactions,
+              stockLogs: Array.isArray(parsed.stockLogs) ? parsed.stockLogs : INITIAL_DATA.stockLogs
+            };
+          }
+        } catch (e) {
+          console.warn("Gagal membaca localStorage:", e);
+        }
+        return INITIAL_DATA;
+      });
+
+      const [activeNav, setActiveNav] = useState("dashboard");
+      const [sidebarOpen, setSidebarOpen] = useState(false);
+      const [syncStatus, setSyncStatus] = useState("local"); // local | syncing | synced | error
+      const [showStoreModal, setShowStoreModal] = useState(false);
+      const [activeReceiptTrx, setActiveReceiptTrx] = useState(null);
+      const [toastMsg, setToastMsg] = useState("");
+
+      const notify = (msg) => {
+        setToastMsg(msg);
+        setTimeout(() => setToastMsg(""), 3200);
+      };
+
+      // Simpan otomatis ke localStorage & Google Spreadsheet (jika URL diisi)
+      const saveAllState = async (updater) => {
+        setData((prev) => {
+          const next = typeof updater === "function" ? updater(prev) : updater;
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          } catch (e) {}
+
+          const url = next.settings?.gasWebAppUrl;
+          if (url && url.startsWith("https://")) {
+            setSyncStatus("syncing");
+            fetch(url, {
+              method: "POST",
+              redirect: "follow",
+              headers: { "Content-Type": "text/plain;charset=utf-8" },
+              body: JSON.stringify({ data: next })
+            })
+              .then((r) => r.json())
+              .then((res) => setSyncStatus(res.ok ? "synced" : "error"))
+              .catch(() => setSyncStatus("error"));
+          } else {
+            setSyncStatus("local");
+          }
+          return next;
+        });
+      };
+
+      // Tarik data awal dari Google Spreadsheet saat aplikasi dibuka jika URL sudah dikonfigurasi
+      useEffect(() => {
+        const url = data.settings?.gasWebAppUrl;
+        if (url && url.startsWith("https://")) {
+          setSyncStatus("syncing");
+          fetch(`${url}?t=${Date.now()}`, { method: "GET", redirect: "follow" })
+            .then((r) => r.json())
+            .then((json) => {
+              if (json.ok && json.data) {
+                setData((prev) => ({
+                  ...prev,
+                  ...json.data,
+                  settings: { ...prev.settings, ...(json.data.settings || {}), gasWebAppUrl: url }
+                }));
+                setSyncStatus("synced");
+              } else {
+                setSyncStatus("local");
+              }
+            })
+            .catch(() => setSyncStatus("error"));
+        }
+      }, []);
+
+      const navItems = [
+        { id: "dashboard", label: "Dashboard Utama" },
+        { id: "pos", label: "Point of Sale (POS)" },
+        { id: "menu", label: "Menu & Produk" },
+        { id: "recipes", label: "Resep & HPP" },
+        { id: "inventory", label: "Inventory / Stok" },
+        { id: "reports", label: "Laporan Bisnis" }
+      ];
+
+      return (
+        <div className="min-h-screen flex flex-col lg:flex-row bg-[#FAF8F5] text-[#2B1E16]">
+          {/* Toast Notifikasi */}
+          {toastMsg && (
+            <div className="fixed bottom-4 right-4 z-50 bg-[#3C2415] text-[#FAF8F5] px-4 py-3 rounded-xl shadow-lg text-sm font-medium border border-[#C89B63]/40">
+              {toastMsg}
+            </div>
+          )}
+
+          {/* Header Mobile */}
+          <header className="lg:hidden sticky top-0 z-30 bg-[#3C2415] text-[#FAF8F5] px-4 py-3 flex items-center justify-between shadow-md">
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setSidebarOpen(true)}
+                className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-sm font-bold"
+              >
+                ☰ Menu
+              </button>
+              <div className="flex items-center gap-2.5" onClick={() => setShowStoreModal(true)}>
+                <img
+                  src={data.settings.logoUrl}
+                  alt="Logo"
+                  className="w-8 h-8 rounded-lg object-cover border border-[#C89B63]"
+                />
+                <div>
+                  <div className="font-bold text-sm leading-tight">{data.settings.storeName}</div>
+                  <div className="text-[11px] text-[#E6D5C1]">
+                    {navItems.find((n) => n.id === activeNav)?.label}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={() => setShowStoreModal(true)}
+              className="text-xs px-2.5 py-1.5 rounded-lg bg-[#C89B63] text-[#2B1E16] font-bold"
+            >
+              Pengaturan & DB
+            </button>
+          </header>
+
+          {/* Overlay Sidebar Mobile */}
+          {sidebarOpen && (
+            <div
+              className="fixed inset-0 bg-black/50 z-40 lg:hidden"
+              onClick={() => setSidebarOpen(false)}
+            />
+          )}
+
+          {/* Sidebar Navigasi */}
+          <aside
+            className={`fixed lg:sticky top-0 left-0 z-50 h-screen w-68 bg-[#3C2415] text-[#FAF8F5] flex flex-col justify-between transition-transform duration-200 ${
+              sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+            }`}
+          >
+            <div className="p-5">
+              <div className="flex items-center justify-between mb-6">
+                <div
+                  onClick={() => setShowStoreModal(true)}
+                  className="flex items-center gap-3 cursor-pointer group"
+                  title="Klik untuk edit logo, info toko, dan database Google Sheet"
+                >
+                  <img
+                    src={data.settings.logoUrl}
+                    alt="Logo"
+                    className="w-11 h-11 rounded-xl object-cover border-2 border-[#C89B63] group-hover:scale-105 transition"
+                  />
+                  <div>
+                    <h1 className="font-extrabold text-base tracking-tight text-white">
+                      {data.settings.storeName}
+                    </h1>
+                    <p className="text-xs text-[#D6C2AD]">Management System</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setSidebarOpen(false)}
+                  className="lg:hidden text-[#D6C2AD] hover:text-white px-2 py-1 text-lg"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <nav className="space-y-1.5">
+                {navItems.map((item) => {
+                  const active = activeNav === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        setActiveNav(item.id);
+                        setSidebarOpen(false);
+                      }}
+                      className={`w-full text-left px-4 py-3 rounded-xl text-sm font-semibold transition ${
+                        active
+                          ? "bg-[#C89B63] text-[#2B1E16] shadow-sm"
+                          : "text-[#EFE6DC] hover:bg-white/10"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            <div className="p-4 border-t border-white/10 space-y-2.5">
+              <div className="px-3 py-2 rounded-xl bg-black/20 text-xs flex items-center justify-between">
+                <span className="text-[#D6C2AD]">Database:</span>
+                <span className="font-bold text-[#E7C28B]">
+                  {syncStatus === "synced"
+                    ? "Google Sheet Aktif"
+                    : syncStatus === "syncing"
+                    ? "Menyinkronkan..."
+                    : syncStatus === "error"
+                    ? "Gagal Sync (Lokal)"
+                    : "Penyimpanan Lokal"}
+                </span>
+              </div>
+              <button
+                onClick={() => setShowStoreModal(true)}
+                className="w-full py-2.5 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-center text-[#FAF8F5]"
+              >
+                Edit Logo, Struk & Google Sheet
+              </button>
+            </div>
+          </aside>
+
+          {/* Konten Utama */}
+          <main className="flex-1 p-4 md:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+            {activeNav === "dashboard" && (
+              <DashboardModule data={data} saveAllState={saveAllState} notify={notify} />
+            )}
+            {activeNav === "pos" && (
+              <POSModule
+                data={data}
+                saveAllState={saveAllState}
+                notify={notify}
+                onOpenReceipt={(trx) => setActiveReceiptTrx(trx)}
+              />
+            )}
+            {activeNav === "menu" && (
+              <MenuModule data={data} saveAllState={saveAllState} notify={notify} />
+            )}
+            {activeNav === "recipes" && (
+              <RecipesModule data={data} saveAllState={saveAllState} notify={notify} />
+            )}
+            {activeNav === "inventory" && (
+              <InventoryModule data={data} saveAllState={saveAllState} notify={notify} />
+            )}
+            {activeNav === "reports" && (
+              <ReportsModule
+                data={data}
+                notify={notify}
+                onOpenReceipt={(trx) => setActiveReceiptTrx(trx)}
+              />
+            )}
+          </main>
+
+          {/* Modal Pengaturan Toko, Logo & Integrasi Google Spreadsheet */}
+          {showStoreModal && (
+            <StoreSettingsModal
+              settings={data.settings}
+              onClose={() => setShowStoreModal(false)}
+              onSave={(newSettings) => {
+                saveAllState((prev) => ({ ...prev, settings: newSettings }));
+                setShowStoreModal(false);
+                notify("Pengaturan toko & database disimpan.");
+              }}
+              onPullFromSheet={async (url) => {
+                if (!url || !url.startsWith("https://")) {
+                  notify("Masukkan URL Web App Apps Script (https://...) terlebih dahulu.");
+                  return;
+                }
+                try {
+                  setSyncStatus("syncing");
+                  const res = await fetch(`${url}?t=${Date.now()}`, { method: "GET", redirect: "follow" });
+                  const json = await res.json();
+                  if (json.ok && json.data) {
+                    saveAllState((prev) => ({
+                      ...prev,
+                      ...json.data,
+                      settings: { ...prev.settings, ...(json.data.settings || {}), gasWebAppUrl: url }
+                    }));
+                    setSyncStatus("synced");
+                    notify("Berhasil menarik data terbaru dari Google Spreadsheet!");
+                  } else {
+                    setSyncStatus("error");
+                    notify("Spreadsheet masih kosong atau respons tidak valid.");
+                  }
+                } catch (err) {
+                  setSyncStatus("error");
+                  notify("Gagal terhubung ke Google Spreadsheet. Pastikan akses Web App = Anyone.");
+                }
+              }}
+            />
+          )}
+
+          {/* Modal Cetak Struk Thermal 58mm */}
+          {activeReceiptTrx && (
+            <ThermalReceiptModal
+              trx={activeReceiptTrx}
+              settings={data.settings}
+              onClose={() => setActiveReceiptTrx(null)}
+              notify={notify}
+            />
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODUL 1: DASHBOARD UTAMA
+    // =========================================================================
+    function DashboardModule({ data, saveAllState, notify }) {
+      const [startDate, setStartDate] = useState(daysAgoStr(6));
+      const [endDate, setEndDate] = useState(todayStr());
+      const [trendMode, setTrendMode] = useState("harian"); // harian | mingguan | bulanan
+      const [breakdownMode, setBreakdownMode] = useState("rentang"); // harian | mingguan | bulanan | rentang
+      const [stockPeriodMode, setStockPeriodMode] = useState("harian"); // harian | mingguan | bulanan
+      const [stockFilter, setStockFilter] = useState("SEMUA");
+      const [editingTarget, setEditingTarget] = useState(false);
+      const [targetInput, setTargetInput] = useState(data.settings.dailyRevenueTarget || 1500000);
+
+      const today = todayStr();
+      const currentMonthPrefix = today.slice(0, 7);
+      const currentYearPrefix = today.slice(0, 4);
+
+      const calcTrxSummary = (trxList) => {
+        let gross = 0;
+        let discount = 0;
+        let hpp = 0;
+        trxList.forEach((t) => {
+          discount += Number(t.discount) || 0;
+          (t.items || []).forEach((it) => {
+            gross += (Number(it.price) || 0) * (Number(it.qty) || 0);
+            hpp += (Number(it.hpp) || 0) * (Number(it.qty) || 0);
+          });
+        });
+        const netSales = Math.max(0, gross - discount);
+        const grossProfit = netSales - hpp;
+        const marginPct = netSales > 0 ? (grossProfit / netSales) * 100 : 0;
+        return { gross, discount, netSales, hpp, grossProfit, marginPct, count: trxList.length };
+      };
+
+      // Filter transaksi sesuai rentang tanggal awal & akhir
+      const rangeTrx = useMemo(
+        () => data.transactions.filter((t) => t.date >= startDate && t.date <= endDate),
+        [data.transactions, startDate, endDate]
+      );
+      const rangeStats = useMemo(() => calcTrxSummary(rangeTrx), [rangeTrx]);
+
+      // Target omzet harian & pencapaian (%)
+      const todayTrx = useMemo(() => data.transactions.filter((t) => t.date === today), [data.transactions, today]);
+      const todayStats = useMemo(() => calcTrxSummary(todayTrx), [todayTrx]);
+      const dailyTarget = Number(data.settings.dailyRevenueTarget) || 1500000;
+      const targetAchievementPct = dailyTarget > 0 ? (todayStats.netSales / dailyTarget) * 100 : 0;
+
+      // MTD & YTD
+      const mtdStats = useMemo(
+        () => calcTrxSummary(data.transactions.filter((t) => (t.date || "").startsWith(currentMonthPrefix))),
+        [data.transactions, currentMonthPrefix]
+      );
+      const ytdStats = useMemo(
+        () => calcTrxSummary(data.transactions.filter((t) => (t.date || "").startsWith(currentYearPrefix))),
+        [data.transactions, currentYearPrefix]
+      );
+
+      // Perbandingan omzet dengan periode sebelumnya (durasi hari yang sama)
+      const prevComparison = useMemo(() => {
+        const d1 = new Date(startDate);
+        const d2 = new Date(endDate);
+        const diffDays = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
+        const prevEnd = new Date(d1);
+        prevEnd.setDate(prevEnd.getDate() - 1);
+        const prevStart = new Date(prevEnd);
+        prevStart.setDate(prevStart.getDate() - (diffDays - 1));
+        const pStartStr = prevStart.toISOString().slice(0, 10);
+        const pEndStr = prevEnd.toISOString().slice(0, 10);
+        const prevTrx = data.transactions.filter((t) => t.date >= pStartStr && t.date <= pEndStr);
+        const prevStats = calcTrxSummary(prevTrx);
+        const delta = rangeStats.netSales - prevStats.netSales;
+        const growthPct = prevStats.netSales > 0 ? (delta / prevStats.netSales) * 100 : rangeStats.netSales > 0 ? 100 : 0;
+        return { pStartStr, pEndStr, prevNet: prevStats.netSales, delta, growthPct, diffDays };
+      }, [data.transactions, startDate, endDate, rangeStats.netSales]);
+
+      // Split Alokasi Net Profit (Editable Persentase)
+      const splitCfg = data.settings.profitSplit || { ownerSalaryPct: 40, depreciationPct: 15, operationalPct: 25 };
+      const ownerNominal = (rangeStats.grossProfit * (Number(splitCfg.ownerSalaryPct) || 0)) / 100;
+      const deprNominal = (rangeStats.grossProfit * (Number(splitCfg.depreciationPct) || 0)) / 100;
+      const opsNominal = (rangeStats.grossProfit * (Number(splitCfg.operationalPct) || 0)) / 100;
+      const retainedPct = Math.max(
+        0,
+        100 - (Number(splitCfg.ownerSalaryPct) || 0) - (Number(splitCfg.depreciationPct) || 0) - (Number(splitCfg.operationalPct) || 0)
+      );
+      const retainedNominal = Math.max(0, rangeStats.grossProfit - ownerNominal - deprNominal - opsNominal);
+
+      const updateSplitPct = (field, val) => {
+        const num = Math.max(0, Math.min(100, Number(val) || 0));
+        saveAllState((prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            profitSplit: {
+              ...prev.settings.profitSplit,
+              [field]: num
+            }
+          }
+        }));
+      };
+
+      // Grafik Tren Penjualan Harian, Mingguan, Bulanan
+      const trendSeries = useMemo(() => {
+        if (trendMode === "harian") {
+          const buckets = [];
+          for (let i = 6; i >= 0; i--) {
+            const ds = daysAgoStr(i);
+            const st = calcTrxSummary(data.transactions.filter((t) => t.date === ds));
+            buckets.push({ label: ds.slice(5), omzet: st.netSales, profit: st.grossProfit });
+          }
+          return buckets;
+        }
+        if (trendMode === "mingguan") {
+          const buckets = [];
+          for (let w = 3; w >= 0; w--) {
+            const wEnd = daysAgoStr(w * 7);
+            const wStart = daysAgoStr(w * 7 + 6);
+            const st = calcTrxSummary(data.transactions.filter((t) => t.date >= wStart && t.date <= wEnd));
+            buckets.push({ label: `Mg -${w}`, omzet: st.netSales, profit: st.grossProfit });
+          }
+          return buckets;
+        }
+        // bulanan (6 bulan terakhir)
+        const buckets = [];
+        const now = new Date();
+        for (let m = 5; m >= 0; m--) {
+          const d = new Date(now.getFullYear(), now.getMonth() - m, 1);
+          const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+          const st = calcTrxSummary(data.transactions.filter((t) => (t.date || "").startsWith(ym)));
+          buckets.push({ label: ym, omzet: st.netSales, profit: st.grossProfit });
+        }
+        return buckets;
+      }, [data.transactions, trendMode]);
+
+      const maxTrendVal = Math.max(1, ...trendSeries.map((b) => b.omzet));
+
+      // Total produk terjual per nama & jenis kemasan (sesuai rentang tanggal)
+      const soldByProductPackaging = useMemo(() => {
+        const map = {};
+        rangeTrx.forEach((t) => {
+          (t.items || []).forEach((it) => {
+            const key = `${it.menuName}__${it.packaging || "Regular"}`;
+            if (!map[key]) {
+              map[key] = {
+                menuName: it.menuName,
+                packaging: it.packaging || "Regular",
+                qty: 0,
+                omzet: 0,
+                profit: 0
+              };
+            }
+            const q = Number(it.qty) || 0;
+            const sub = (Number(it.price) || 0) * q;
+            const cost = (Number(it.hpp) || 0) * q;
+            map[key].qty += q;
+            map[key].omzet += sub;
+            map[key].profit += sub - cost;
+          });
+        });
+        return Object.values(map).sort((a, b) => b.qty - a.qty);
+      }, [rangeTrx]);
+
+      // Transaksi berdasarkan mode breakdown (harian / mingguan / bulanan / rentang)
+      const breakdownTrx = useMemo(() => {
+        if (breakdownMode === "harian") {
+          return data.transactions.filter((t) => t.date === today);
+        }
+        if (breakdownMode === "mingguan") {
+          return data.transactions.filter((t) => t.date >= daysAgoStr(6) && t.date <= today);
+        }
+        if (breakdownMode === "bulanan") {
+          return data.transactions.filter((t) => (t.date || "").startsWith(currentMonthPrefix));
+        }
+        return rangeTrx;
+      }, [breakdownMode, data.transactions, today, currentMonthPrefix, rangeTrx]);
+
+      const salesByPackaging = useMemo(() => {
+        const map = {};
+        let totalOmzet = 0;
+        breakdownTrx.forEach((t) => {
+          (t.items || []).forEach((it) => {
+            const pkg = it.packaging || "Regular";
+            const q = Number(it.qty) || 0;
+            const sub = (Number(it.price) || 0) * q;
+            totalOmzet += sub;
+            if (!map[pkg]) map[pkg] = { label: pkg, qty: 0, omzet: 0 };
+            map[pkg].qty += q;
+            map[pkg].omzet += sub;
+          });
+        });
+        return Object.values(map)
+          .map((r) => ({ ...r, pct: totalOmzet > 0 ? (r.omzet / totalOmzet) * 100 : 0 }))
+          .sort((a, b) => b.omzet - a.omzet);
+      }, [breakdownTrx]);
+
+      const salesByCategory = useMemo(() => {
+        const map = {};
+        let totalOmzet = 0;
+        breakdownTrx.forEach((t) => {
+          (t.items || []).forEach((it) => {
+            const catObj = data.categories.find((c) => c.id === it.categoryId);
+            const catName = catObj ? catObj.name : "Lainnya";
+            const q = Number(it.qty) || 0;
+            const sub = (Number(it.price) || 0) * q;
+            totalOmzet += sub;
+            if (!map[catName]) map[catName] = { label: catName, qty: 0, omzet: 0 };
+            map[catName].qty += q;
+            map[catName].omzet += sub;
+          });
+        });
+        return Object.values(map)
+          .map((r) => ({ ...r, pct: totalOmzet > 0 ? (r.omzet / totalOmzet) * 100 : 0 }))
+          .sort((a, b) => b.omzet - a.omzet);
+      }, [breakdownTrx, data.categories]);
+
+      // Monitoring Pemakaian & Stok Akhir Bahan (Harian - Mingguan - Bulanan)
+      const stockMonitoring = useMemo(() => {
+        const pStart =
+          stockPeriodMode === "harian"
+            ? today
+            : stockPeriodMode === "mingguan"
+            ? daysAgoStr(6)
+            : `${currentMonthPrefix}-01`;
+
+        const periodTrx = data.transactions.filter((t) => t.date >= pStart && t.date <= today);
+        const periodLogs = (data.stockLogs || []).filter((l) => l.date >= pStart && l.date <= today);
+
+        const usageFromPos = {};
+        periodTrx.forEach((t) => {
+          (t.items || []).forEach((it) => {
+            const rcp = data.recipes.find(
+              (r) => r.menuId === it.menuId && (r.packaging || "Regular") === (it.packaging || "Regular")
+            );
+            if (rcp) {
+              (rcp.items || []).forEach((ri) => {
+                usageFromPos[ri.ingredientId] = (usageFromPos[ri.ingredientId] || 0) + (Number(ri.qty) || 0) * (Number(it.qty) || 0);
+              });
+            }
+          });
+        });
+
+        return data.ingredients
+          .map((ing) => {
+            const posUsed = usageFromPos[ing.id] || 0;
+            const logOut = periodLogs
+              .filter((l) => l.ingredientId === ing.id && l.type === "OUT")
+              .reduce((s, l) => s + (Number(l.qty) || 0), 0);
+            const logIn = periodLogs
+              .filter((l) => l.ingredientId === ing.id && l.type === "IN")
+              .reduce((s, l) => s + (Number(l.qty) || 0), 0);
+
+            const totalUsed = posUsed + logOut;
+            const endStock = Number(ing.stock) || 0;
+            const startStockEst = Math.max(0, endStock + totalUsed - logIn);
+            const min = Number(ing.minStock) || 0;
+
+            let status = "Aman";
+            if (endStock <= 0) status = "Habis";
+            else if (endStock <= min * 0.5) status = "Kritis";
+            else if (endStock <= min) status = "Menipis";
+
+            return {
+              ...ing,
+              startStockEst,
+              logIn,
+              totalUsed,
+              endStock,
+              stockValue: endStock * getIngredientUnitCost(ing),
+              status
+            };
+          })
+          .filter((item) => (stockFilter === "SEMUA" ? true : item.status.toUpperCase() === stockFilter));
+      }, [data.ingredients, data.transactions, data.recipes, data.stockLogs, stockPeriodMode, stockFilter, today, currentMonthPrefix]);
+
+      return (
+        <div className="space-y-6">
+          {/* Header & Filter Periode Tanggal Awal - Akhir */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-extrabold text-[#2B1E16]">Dashboard Owner</h2>
+                <p className="text-xs text-[#7A6352]">Ringkasan omzet, profit, penjualan kemasan/kategori, dan pemakaian stok bahan.</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: "Hari Ini", s: today, e: today },
+                  { label: "7 Hari", s: daysAgoStr(6), e: today },
+                  { label: "Bulan Ini", s: `${currentMonthPrefix}-01`, e: today },
+                  { label: "Tahun Ini", s: `${currentYearPrefix}-01-01`, e: today }
+                ].map((p) => (
+                  <button
+                    key={p.label}
+                    onClick={() => {
+                      setStartDate(p.s);
+                      setEndDate(p.e);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+                      startDate === p.s && endDate === p.e
+                        ? "bg-[#3C2415] text-white border-[#3C2415]"
+                        : "bg-[#FAF8F5] text-[#4A2C1D] border-[#E8DFD5] hover:bg-[#EFE6DC]"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#F0E8DF]">
+              <div>
+                <label className="block text-[11px] font-bold text-[#7A6352] mb-1">Tanggal Awal</label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-[#7A6352] mb-1">Tanggal Akhir</label>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] text-xs font-semibold"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 1. GRAFIK TREN PENJUALAN HARIAN, MINGGUAN, BULANAN (PALING ATAS) */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+              <div>
+                <h3 className="font-extrabold text-base text-[#2B1E16]">Tren Penjualan (Omzet vs Gross Profit)</h3>
+                <p className="text-xs text-[#7A6352]">Perbandingan performa omzet bersih dan laba kotor</p>
+              </div>
+              <div className="grid grid-cols-3 gap-1 bg-[#FAF8F5] p-1 rounded-xl border border-[#E8DFD5]">
+                {[
+                  { id: "harian", label: "Harian" },
+                  { id: "mingguan", label: "Mingguan" },
+                  { id: "bulanan", label: "Bulanan" }
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => setTrendMode(m.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                      trendMode === m.id ? "bg-[#3C2415] text-white" : "text-[#5C4536]"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-7 gap-3 items-end h-48 pt-6 px-2 border-b border-[#EFE6DC]">
+              {trendSeries.map((b, idx) => {
+                const omzetH = Math.max(6, Math.round((b.omzet / maxTrendVal) * 100));
+                const profitH = Math.max(4, Math.round((Math.max(0, b.profit) / maxTrendVal) * 100));
+                return (
+                  <div key={idx} className="flex flex-col items-center h-full justify-end gap-1.5 group">
+                    <div className="text-[10px] font-bold text-[#4A2C1D] text-center">
+                      {b.omzet > 0 ? (b.omzet / 1000).toFixed(0) + "k" : "0"}
+                    </div>
+                    <div className="w-full flex items-end justify-center gap-1 h-28">
+                      <div
+                        style={{ height: `${omzetH}%` }}
+                        title={`Omzet: ${formatRp(b.omzet)}`}
+                        className="w-3.5 sm:w-4 bg-[#3C2415] rounded-t-md transition-all"
+                      />
+                      <div
+                        style={{ height: `${profitH}%` }}
+                        title={`Profit: ${formatRp(b.profit)}`}
+                        className="w-3.5 sm:w-4 bg-[#C89B63] rounded-t-md transition-all"
+                      />
+                    </div>
+                    <div className="text-[11px] font-semibold text-[#7A6352]">{b.label}</div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-5 mt-3 text-xs font-semibold text-[#5C4536]">
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-sm bg-[#3C2415] inline-block" /> Omzet Bersih
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="w-3 h-3 rounded-sm bg-[#C89B63] inline-block" /> Gross Profit
+              </span>
+            </div>
+          </div>
+
+          {/* 2. KPI UTAMA DALAM 2 KOLOM */}
+          <div className="grid grid-cols-2 gap-3.5">
+            {/* Target Omzet Harian & Pencapaian % */}
+            <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm">
+              <div className="flex items-center justify-between gap-1 mb-1">
+                <span className="text-xs font-bold text-[#7A6352]">Target Omzet Harian</span>
+                <button
+                  onClick={() => {
+                    setTargetInput(dailyTarget);
+                    setEditingTarget(!editingTarget);
+                  }}
+                  className="text-[11px] font-bold text-[#9A662E] underline"
+                >
+                  {editingTarget ? "Batal" : "Edit"}
+                </button>
+              </div>
+              {editingTarget ? (
+                <div className="flex gap-1.5 mt-1">
+                  <input
+                    type="number"
+                    value={targetInput}
+                    onChange={(e) => setTargetInput(e.target.value)}
+                    className="w-full px-2 py-1 text-xs border rounded-lg"
+                  />
+                  <button
+                    onClick={() => {
+                      saveAllState((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, dailyRevenueTarget: Number(targetInput) || 0 }
+                      }));
+                      setEditingTarget(false);
+                      notify("Target omzet harian diperbarui.");
+                    }}
+                    className="px-2.5 py-1 bg-[#3C2415] text-white text-xs font-bold rounded-lg"
+                  >
+                    OK
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="text-base sm:text-lg font-extrabold text-[#2B1E16]">
+                    {formatRp(todayStats.netSales)}
+                  </div>
+                  <div className="text-[11px] text-[#7A6352] mt-0.5">
+                    Target: {formatRp(dailyTarget)} ({targetAchievementPct.toFixed(1)}%)
+                  </div>
+                  <div className="w-full h-2 bg-[#EFE6DC] rounded-full overflow-hidden mt-2">
+                    <div
+                      style={{ width: `${Math.min(100, targetAchievementPct)}%` }}
+                      className="h-full bg-[#3C2415] rounded-full"
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Omzet Periode Terpilih & Perbandingan Periode Sebelumnya */}
+            <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm">
+              <div className="text-xs font-bold text-[#7A6352] mb-1">Omzet Periode Terpilih</div>
+              <div className="text-base sm:text-lg font-extrabold text-[#2B1E16]">
+                {formatRp(rangeStats.netSales)}
+              </div>
+              <div
+                className={`text-[11px] font-bold mt-1 ${
+                  prevComparison.delta >= 0 ? "text-emerald-700" : "text-rose-700"
+                }`}
+              >
+                {prevComparison.delta >= 0 ? "▲" : "▼"} {Math.abs(prevComparison.growthPct).toFixed(1)}% vs {prevComparison.diffDays} hr sblmnya
+              </div>
+              <div className="text-[10px] text-[#8E7766] mt-0.5">
+                Sblmnya: {formatRp(prevComparison.prevNet)}
+              </div>
+            </div>
+
+            {/* Omzet Bulan Berjalan (MTD) */}
+            <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm">
+              <div className="text-xs font-bold text-[#7A6352] mb-1">Omzet Bulan Berjalan (MTD)</div>
+              <div className="text-base sm:text-lg font-extrabold text-[#2B1E16]">
+                {formatRp(mtdStats.netSales)}
+              </div>
+              <div className="text-[11px] text-[#7A6352] mt-1">{mtdStats.count} transaksi bulan ini</div>
+            </div>
+
+            {/* Omzet Tahun Berjalan (YTD) */}
+            <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm">
+              <div className="text-xs font-bold text-[#7A6352] mb-1">Omzet Tahun Berjalan (YTD)</div>
+              <div className="text-base sm:text-lg font-extrabold text-[#2B1E16]">
+                {formatRp(ytdStats.netSales)}
+              </div>
+              <div className="text-[11px] text-[#7A6352] mt-1">{ytdStats.count} transaksi tahun ini</div>
+            </div>
+
+            {/* Margin Keuntungan (%) */}
+            <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm">
+              <div className="text-xs font-bold text-[#7A6352] mb-1">Margin Keuntungan</div>
+              <div className="text-base sm:text-lg font-extrabold text-emerald-700">
+                {rangeStats.marginPct.toFixed(1)}%
+              </div>
+              <div className="text-[11px] text-[#7A6352] mt-1">
+                Laba Kotor: {formatRp(rangeStats.grossProfit)}
+              </div>
+            </div>
+
+            {/* Total Diskon */}
+            <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm">
+              <div className="text-xs font-bold text-[#7A6352] mb-1">Total Diskon Periode</div>
+              <div className="text-base sm:text-lg font-extrabold text-amber-700">
+                {formatRp(rangeStats.discount)}
+              </div>
+              <div className="text-[11px] text-[#7A6352] mt-1">
+                Omzet Kotor: {formatRp(rangeStats.gross)}
+              </div>
+            </div>
+          </div>
+
+          {/* 3. SPLIT ALOKASI NET PROFIT (EDITABLE BY PROSENTASE) */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="font-extrabold text-base text-[#2B1E16]">Split Alokasi Profit (Editable Persentase)</h3>
+                <p className="text-xs text-[#7A6352]">
+                  Dasar Profit Periode Terpilih: <strong className="text-[#2B1E16]">{formatRp(rangeStats.grossProfit)}</strong>
+                </p>
+              </div>
+              <span className="text-xs font-bold px-3 py-1 rounded-full bg-[#FAF8F5] border border-[#E8DFD5] text-[#4A2C1D]">
+                Sisa Laba Ditahan: {retainedPct}% ({formatRp(retainedNominal)})
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {[
+                { key: "ownerSalaryPct", label: "Gaji Owner", nominal: ownerNominal, val: splitCfg.ownerSalaryPct },
+                { key: "depreciationPct", label: "Penyusutan Alat", nominal: deprNominal, val: splitCfg.depreciationPct },
+                { key: "operationalPct", label: "Biaya Operasional", nominal: opsNominal, val: splitCfg.operationalPct }
+              ].map((item) => (
+                <div key={item.key} className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5]">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-bold text-[#4A2C1D]">{item.label}</span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        value={item.val}
+                        onChange={(e) => updateSplitPct(item.key, e.target.value)}
+                        className="w-16 px-2 py-1 rounded-lg border border-[#D8CBB8] bg-white text-right text-xs font-extrabold"
+                      />
+                      <span className="text-xs font-bold text-[#7A6352]">%</span>
+                    </div>
+                  </div>
+                  <div className="text-base font-extrabold text-[#2B1E16]">{formatRp(item.nominal)}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 4. INFORMASI PENJUALAN BERDASARKAN JENIS KEMASAN & KATEGORI (HARIAN - MINGGUAN - BULANAN) */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h3 className="font-extrabold text-base text-[#2B1E16]">Analisa Penjualan Kemasan & Kategori</h3>
+                <p className="text-xs text-[#7A6352]">Proporsi omzet dan kuantitas terjual per periode</p>
+              </div>
+              <div className="grid grid-cols-4 gap-1 bg-[#FAF8F5] p-1 rounded-xl border border-[#E8DFD5]">
+                {[
+                  { id: "harian", label: "Harian" },
+                  { id: "mingguan", label: "Mingguan" },
+                  { id: "bulanan", label: "Bulanan" },
+                  { id: "rentang", label: "Rentang" }
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    onClick={() => setBreakdownMode(opt.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                      breakdownMode === opt.id ? "bg-[#3C2415] text-white" : "text-[#5C4536]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {/* Berdasarkan Jenis Kemasan */}
+              <div className="p-4 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] space-y-3">
+                <h4 className="text-sm font-extrabold text-[#3C2415]">1. Berdasarkan Jenis Kemasan</h4>
+                {salesByPackaging.length === 0 ? (
+                  <p className="text-xs text-[#8E7766]">Belum ada data penjualan pada periode ini.</p>
+                ) : (
+                  salesByPackaging.map((row) => (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex justify-between text-xs font-bold">
+                        <span>{row.label} ({row.qty} pcs)</span>
+                        <span>{formatRp(row.omzet)} ({row.pct.toFixed(1)}%)</span>
+                      </div>
+                      <div className="w-full h-2 bg-[#E8DFD5] rounded-full overflow-hidden">
+                        <div style={{ width: `${row.pct}%` }} className="h-full bg-[#3C2415] rounded-full" />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Berdasarkan Kategori Menu */}
+              <div className="p-4 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] space-y-3">
+                <h4 className="text-sm font-extrabold text-[#3C2415]">2. Berdasarkan Kategori Menu</h4>
+                {salesByCategory.length === 0 ? (
+                  <p className="text-xs text-[#8E7766]">Belum ada data penjualan pada periode ini.</p>
+                ) : (
+                  salesByCategory.map((row) => (
+                    <div key={row.label} className="space-y-1">
+                      <div className="flex justify-between text-xs font-bold">
+                        <span>{row.label} ({row.qty} item)</span>
+                        <span>{formatRp(row.omzet)} ({row.pct.toFixed(1)}%)</span>
+                      </div>
+                      <div className="w-full h-2 bg-[#E8DFD5] rounded-full overflow-hidden">
+                        <div style={{ width: `${row.pct}%` }} className="h-full bg-[#C89B63] rounded-full" />
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 5. TOTAL PRODUK TERJUAL PER NAMA & JENIS KEMASAN */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-base text-[#2B1E16]">Total Produk Terjual per Nama & Jenis Kemasan</h3>
+              <span className="text-xs font-bold text-[#7A6352]">{startDate} s/d {endDate}</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                    <th className="py-2.5 px-2 font-bold">Nama Produk</th>
+                    <th className="py-2.5 px-2 font-bold">Jenis Kemasan</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Terjual</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Total Omzet</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Gross Profit</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {soldByProductPackaging.length === 0 ? (
+                    <tr>
+                      <td colSpan="5" className="py-4 text-center text-[#8E7766]">Tidak ada transaksi pada rentang tanggal ini.</td>
+                    </tr>
+                  ) : (
+                    soldByProductPackaging.map((item, i) => (
+                      <tr key={i} className="border-b border-[#F3ECE4] hover:bg-[#FAF8F5]">
+                        <td className="py-2.5 px-2 font-bold text-[#2B1E16]">{item.menuName}</td>
+                        <td className="py-2.5 px-2">
+                          <span className="px-2 py-0.5 rounded-md bg-[#EFE6DC] text-[#4A2C1D] font-semibold">
+                            {item.packaging}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-extrabold">{item.qty}</td>
+                        <td className="py-2.5 px-2 text-right font-semibold">{formatRp(item.omzet)}</td>
+                        <td className="py-2.5 px-2 text-right font-bold text-emerald-700">{formatRp(item.profit)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 6. MONITORING PEMAKAIAN & STOK AKHIR BAHAN (HARIAN - MINGGUAN - BULANAN) */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+              <div>
+                <h3 className="font-extrabold text-base text-[#2B1E16]">Monitoring Pemakaian & Stok Akhir Bahan</h3>
+                <p className="text-xs text-[#7A6352]">Pemakaian dari transaksi POS & mutasi stok vs sisa stok akhir aktual</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-3 gap-1 bg-[#FAF8F5] p-1 rounded-xl border border-[#E8DFD5]">
+                  {[
+                    { id: "harian", label: "Harian" },
+                    { id: "mingguan", label: "Mingguan" },
+                    { id: "bulanan", label: "Bulanan" }
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => setStockPeriodMode(p.id)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold ${
+                        stockPeriodMode === p.id ? "bg-[#3C2415] text-white" : "text-[#5C4536]"
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  value={stockFilter}
+                  onChange={(e) => setStockFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl border border-[#E8DFD5] bg-[#FAF8F5] text-xs font-bold"
+                >
+                  <option value="SEMUA">Semua Status</option>
+                  <option value="AMAN">Status: Aman</option>
+                  <option value="MENIPIS">Status: Menipis</option>
+                  <option value="KRITIS">Status: Kritis</option>
+                  <option value="HABIS">Status: Habis</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                    <th className="py-2.5 px-2 font-bold">Bahan Baku</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Est. Stok Awal</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Masuk</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Terpakai</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Stok Akhir</th>
+                    <th className="py-2.5 px-2 font-bold text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {stockMonitoring.map((ing) => {
+                    const badgeCls =
+                      ing.status === "Habis"
+                        ? "bg-rose-100 text-rose-800"
+                        : ing.status === "Kritis"
+                        ? "bg-orange-100 text-orange-800"
+                        : ing.status === "Menipis"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-emerald-100 text-emerald-800";
+                    return (
+                      <tr key={ing.id} className="border-b border-[#F3ECE4] hover:bg-[#FAF8F5]">
+                        <td className="py-2.5 px-2">
+                          <div className="font-bold text-[#2B1E16]">{ing.name}</div>
+                          <div className="text-[10px] text-[#8E7766]">Min: {ing.minStock} {ing.unit}</div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-medium">
+                          {ing.startStockEst.toLocaleString("id-ID")} {ing.unit}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-emerald-700 font-semibold">
+                          +{ing.logIn.toLocaleString("id-ID")}
+                        </td>
+                        <td className="py-2.5 px-2 text-right text-amber-800 font-bold">
+                          -{ing.totalUsed.toLocaleString("id-ID")} {ing.unit}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-extrabold text-[#2B1E16]">
+                          {ing.endStock.toLocaleString("id-ID")} {ing.unit}
+                        </td>
+                        <td className="py-2.5 px-2 text-center">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${badgeCls}`}>
+                            {ing.status}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODUL 2: POINT OF SALE (POS) / KASIR
+    // =========================================================================
+    function POSModule({ data, saveAllState, notify, onOpenReceipt }) {
+      const [subTab, setSubTab] = useState("cart"); // cart | history
+      const [channel, setChannel] = useState("Offline");
+      const [selectedCatId, setSelectedCatId] = useState("ALL");
+      const [configuringMenu, setConfiguringMenu] = useState(null);
+      const [selPackaging, setSelPackaging] = useState("");
+      const [selIce, setSelIce] = useState("Normal");
+      const [selSugar, setSelSugar] = useState("Normal");
+      const [cart, setCart] = useState([]);
+      const [discount, setDiscount] = useState(0);
+      const [paymentMethod, setPaymentMethod] = useState("Tunai");
+      const [cashReceived, setCashReceived] = useState("");
+
+      const filteredMenus = useMemo(() => {
+        if (selectedCatId === "ALL") return data.menus;
+        return data.menus.filter((m) => m.categoryId === selectedCatId);
+      }, [data.menus, selectedCatId]);
+
+      const getVariantPrice = (menu, pkg, ch) => {
+        const variants = menu.variants || [];
+        const v = variants.find((x) => x.packaging === pkg) || variants[0];
+        if (!v) return 0;
+        return Number(v.prices?.[ch] ?? v.prices?.Offline ?? 0);
+      };
+
+      const getMenuHPPForPkg = (menuId, pkg) => {
+        const rcp = data.recipes.find((r) => r.menuId === menuId && r.packaging === pkg);
+        return computeRecipeHPP(rcp, data.ingredients);
+      };
+
+      // Saat platform penjualan berubah, perbarui harga item di keranjang secara otomatis
+      const handleChannelChange = (newCh) => {
+        setChannel(newCh);
+        setCart((prev) =>
+          prev.map((item) => {
+            const m = data.menus.find((x) => x.id === item.menuId);
+            if (!m) return item;
+            return { ...item, price: getVariantPrice(m, item.packaging, newCh) };
+          })
+        );
+      };
+
+      const openMenuConfigurator = (menu) => {
+        setConfiguringMenu(menu);
+        const variants = menu.variants || [];
+        if (menu.requirePackaging && variants.length > 1) {
+          setSelPackaging(""); // Wajib dipilih dulu oleh kasir
+        } else {
+          setSelPackaging(variants[0]?.packaging || "Regular");
+        }
+        setSelIce("Normal");
+        setSelSugar("Normal");
+      };
+
+      const handleAddConfiguredToCart = () => {
+        if (!configuringMenu) return;
+        if (!selPackaging) {
+          notify("Pilih jenis kemasan terlebih dahulu!");
+          return;
+        }
+        const price = getVariantPrice(configuringMenu, selPackaging, channel);
+        const hpp = getMenuHPPForPkg(configuringMenu.id, selPackaging);
+
+        setCart((prev) => {
+          // Gabungkan hanya jika menuId, packaging, iceLevel, dan sugarLevel SAMA persis
+          const idx = prev.findIndex(
+            (c) =>
+              c.menuId === configuringMenu.id &&
+              c.packaging === selPackaging &&
+              c.iceLevel === selIce &&
+              c.sugarLevel === selSugar
+          );
+          if (idx > -1) {
+            const copy = [...prev];
+            copy[idx] = { ...copy[idx], qty: copy[idx].qty + 1 };
+            return copy;
+          }
+          return [
+            ...prev,
+            {
+              cartId: "ci-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+              menuId: configuringMenu.id,
+              menuName: configuringMenu.name,
+              categoryId: configuringMenu.categoryId,
+              packaging: selPackaging,
+              iceLevel: selIce,
+              sugarLevel: selSugar,
+              qty: 1,
+              price,
+              hpp
+            }
+          ];
+        });
+        setConfiguringMenu(null);
+        notify(`${configuringMenu.name} (${selPackaging}) ditambahkan ke keranjang.`);
+      };
+
+      const updateCartItemOption = (cartId, field, value) => {
+        setCart((prev) =>
+          prev.map((item) => {
+            if (item.cartId !== cartId) return item;
+            const updated = { ...item, [field]: value };
+            if (field === "packaging") {
+              const m = data.menus.find((x) => x.id === item.menuId);
+              if (m) updated.price = getVariantPrice(m, value, channel);
+              updated.hpp = getMenuHPPForPkg(item.menuId, value);
+            }
+            return updated;
+          })
+        );
+      };
+
+      const updateCartQty = (cartId, delta) => {
+        setCart((prev) =>
+          prev
+            .map((item) => (item.cartId === cartId ? { ...item, qty: item.qty + delta } : item))
+            .filter((item) => item.qty > 0)
+        );
+      };
+
+      const subtotal = cart.reduce((s, it) => s + it.price * it.qty, 0);
+      const grandTotal = Math.max(0, subtotal - (Number(discount) || 0));
+      const paidNum = cashReceived === "" ? grandTotal : Number(cashReceived) || 0;
+      const changeNum = Math.max(0, paidNum - grandTotal);
+
+      const handleCheckout = () => {
+        if (cart.length === 0) {
+          notify("Keranjang masih kosong.");
+          return;
+        }
+        const now = new Date();
+        const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+        const newTrx = {
+          id: "TRX-" + Date.now().toString().slice(-8),
+          date: todayStr(),
+          time: timeStr,
+          channel,
+          paymentMethod,
+          discount: Number(discount) || 0,
+          cashReceived: paidNum,
+          items: cart.map(({ cartId, ...rest }) => rest)
+        };
+
+        // Potong stok bahan baku otomatis berdasarkan resep setiap item yang terjual
+        saveAllState((prev) => {
+          const deductionMap = {};
+          newTrx.items.forEach((it) => {
+            const rcp = prev.recipes.find(
+              (r) => r.menuId === it.menuId && (r.packaging || "Regular") === (it.packaging || "Regular")
+            );
+            if (rcp) {
+              (rcp.items || []).forEach((ri) => {
+                deductionMap[ri.ingredientId] = (deductionMap[ri.ingredientId] || 0) + (Number(ri.qty) || 0) * it.qty;
+              });
+            }
+          });
+
+          const updatedIngredients = prev.ingredients.map((ing) => {
+            const used = deductionMap[ing.id] || 0;
+            if (!used) return ing;
+            return { ...ing, stock: Math.max(0, Number(ing.stock) - used) };
+          });
+
+          return {
+            ...prev,
+            ingredients: updatedIngredients,
+            transactions: [newTrx, ...prev.transactions]
+          };
+        });
+
+        setCart([]);
+        setDiscount(0);
+        setCashReceived("");
+        notify("Transaksi berhasil & stok otomatis terpotong!");
+        onOpenReceipt(newTrx);
+      };
+
+      return (
+        <div className="space-y-5">
+          {/* 1. SUB MENU UTAMA POS DALAM 1 BARIS */}
+          <div className="grid grid-cols-2 gap-2 bg-white p-1.5 rounded-2xl border border-[#E8DFD5] shadow-sm">
+            <button
+              onClick={() => setSubTab("cart")}
+              className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold text-center transition ${
+                subTab === "cart" ? "bg-[#3C2415] text-white" : "text-[#4A2C1D] hover:bg-[#FAF8F5]"
+              }`}
+            >
+              Keranjang ({cart.reduce((s, i) => s + i.qty, 0)})
+            </button>
+            <button
+              onClick={() => setSubTab("history")}
+              className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold text-center transition ${
+                subTab === "history" ? "bg-[#3C2415] text-white" : "text-[#4A2C1D] hover:bg-[#FAF8F5]"
+              }`}
+            >
+              Riwayat Transaksi ({data.transactions.length})
+            </button>
+          </div>
+
+          {subTab === "cart" ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Kolom Kiri: Platform, Kategori 2 Kolom & Thumbnail Produk */}
+              <div className="lg:col-span-7 space-y-4">
+                <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5] shadow-sm space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <label className="text-xs font-extrabold text-[#4A2C1D]">Platform Penjualan</label>
+                    <select
+                      value={channel}
+                      onChange={(e) => handleChannelChange(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-[#D8CBB8] bg-[#FAF8F5] text-xs font-extrabold text-[#2B1E16]"
+                    >
+                      <option value="Offline">Offline (Dine-in / Takeaway)</option>
+                      <option value="GoFood">GoFood</option>
+                      <option value="GrabFood">GrabFood</option>
+                      <option value="ShopeeFood">ShopeeFood</option>
+                    </select>
+                  </div>
+
+                  {/* Kategori Produk 2 Kolom */}
+                  <div>
+                    <div className="text-[11px] font-bold text-[#7A6352] mb-2">Pilih Kategori Produk</div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={() => setSelectedCatId("ALL")}
+                        className={`py-2 px-3 rounded-xl text-xs font-bold border text-center transition ${
+                          selectedCatId === "ALL"
+                            ? "bg-[#3C2415] text-white border-[#3C2415]"
+                            : "bg-[#FAF8F5] text-[#4A2C1D] border-[#E8DFD5]"
+                        }`}
+                      >
+                        Semua Menu
+                      </button>
+                      {data.categories.map((cat) => (
+                        <button
+                          key={cat.id}
+                          onClick={() => setSelectedCatId(cat.id)}
+                          className={`py-2 px-3 rounded-xl text-xs font-bold border text-center transition ${
+                            selectedCatId === cat.id
+                              ? "bg-[#3C2415] text-white border-[#3C2415]"
+                              : "bg-[#FAF8F5] text-[#4A2C1D] border-[#E8DFD5]"
+                          }`}
+                        >
+                          {cat.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Grid Thumbnail Menu */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {filteredMenus.map((menu) => {
+                    const variants = menu.variants || [];
+                    const hasMultiplePkg = menu.requirePackaging && variants.length > 1;
+                    const singlePrice = getVariantPrice(menu, variants[0]?.packaging || "Regular", channel);
+                    return (
+                      <div
+                        key={menu.id}
+                        onClick={() => openMenuConfigurator(menu)}
+                        className="bg-white rounded-2xl border border-[#E8DFD5] overflow-hidden shadow-sm hover:border-[#C89B63] cursor-pointer transition flex flex-col"
+                      >
+                        <img src={menu.image} alt={menu.name} className="w-full h-28 object-cover" />
+                        <div className="p-3 flex-1 flex flex-col justify-between">
+                          <div className="font-extrabold text-xs text-[#2B1E16] line-clamp-2">{menu.name}</div>
+                          <div className="mt-2">
+                            {hasMultiplePkg ? (
+                              <span className="inline-block text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#FAF8F5] border border-[#E8DFD5] text-[#7A6352]">
+                                Pilih Kemasan ({variants.length} opsi)
+                              </span>
+                            ) : (
+                              <div className="text-xs font-extrabold text-[#3C2415]">{formatRp(singlePrice)}</div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Kolom Kanan: Daftar Keranjang & Pembayaran */}
+              <div className="lg:col-span-5">
+                <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm space-y-4 sticky top-4">
+                  <div className="flex items-center justify-between border-b border-[#EFE6DC] pb-3">
+                    <h3 className="font-extrabold text-base text-[#2B1E16]">Daftar Keranjang</h3>
+                    <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-[#FAF8F5] text-[#4A2C1D]">
+                      {channel}
+                    </span>
+                  </div>
+
+                  {cart.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-[#8E7766]">
+                      Klik menu di sebelah kiri untuk memilih kemasan, level ice, dan level sugar.
+                    </div>
+                  ) : (
+                    <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
+                      {cart.map((item) => {
+                        const menuObj = data.menus.find((m) => m.id === item.menuId);
+                        const pkgOptions = (menuObj?.variants || []).map((v) => v.packaging);
+                        return (
+                          <div
+                            key={item.cartId}
+                            className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="font-extrabold text-xs text-[#2B1E16]">{item.menuName}</div>
+                                <div className="text-[11px] font-bold text-[#7A6352]">
+                                  {formatRp(item.price)} x {item.qty} = {formatRp(item.price * item.qty)}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  onClick={() => updateCartQty(item.cartId, -1)}
+                                  className="w-7 h-7 rounded-lg bg-white border border-[#DFD3C5] font-extrabold text-xs"
+                                >
+                                  -
+                                </button>
+                                <span className="w-6 text-center text-xs font-extrabold">{item.qty}</span>
+                                <button
+                                  onClick={() => updateCartQty(item.cartId, 1)}
+                                  className="w-7 h-7 rounded-lg bg-[#3C2415] text-white font-extrabold text-xs"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Opsi Kemasan, Ice & Sugar tetap bisa diedit di keranjang */}
+                            <div className="grid grid-cols-3 gap-1.5 pt-1">
+                              <select
+                                value={item.packaging}
+                                onChange={(e) => updateCartItemOption(item.cartId, "packaging", e.target.value)}
+                                className="px-2 py-1 rounded-lg border border-[#DFD3C5] bg-white text-[11px] font-bold"
+                              >
+                                {(pkgOptions.length ? pkgOptions : [item.packaging]).map((p) => (
+                                  <option key={p} value={p}>{p}</option>
+                                ))}
+                              </select>
+                              <select
+                                value={item.iceLevel}
+                                onChange={(e) => updateCartItemOption(item.cartId, "iceLevel", e.target.value)}
+                                className="px-2 py-1 rounded-lg border border-[#DFD3C5] bg-white text-[11px] font-bold"
+                              >
+                                <option value="No">Ice: No</option>
+                                <option value="Less">Ice: Less</option>
+                                <option value="Normal">Ice: Normal</option>
+                              </select>
+                              <select
+                                value={item.sugarLevel}
+                                onChange={(e) => updateCartItemOption(item.cartId, "sugarLevel", e.target.value)}
+                                className="px-2 py-1 rounded-lg border border-[#DFD3C5] bg-white text-[11px] font-bold"
+                              >
+                                <option value="No">Sugar: No</option>
+                                <option value="Less">Sugar: Less</option>
+                                <option value="Normal">Sugar: Normal</option>
+                              </select>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Ringkasan & Tombol Bayar */}
+                  <div className="border-t border-[#EFE6DC] pt-3 space-y-2.5 text-xs">
+                    <div className="flex justify-between font-semibold text-[#5C4536]">
+                      <span>Subtotal</span>
+                      <span>{formatRp(subtotal)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#5C4536]">Diskon (Rp)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        value={discount}
+                        onChange={(e) => setDiscount(e.target.value)}
+                        className="w-28 px-2.5 py-1 rounded-lg border border-[#DFD3C5] text-right font-bold"
+                      />
+                    </div>
+                    <div className="flex justify-between text-sm font-extrabold text-[#2B1E16] pt-1">
+                      <span>Total Tagihan</span>
+                      <span>{formatRp(grandTotal)}</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#7A6352] mb-1">Metode Bayar</label>
+                        <select
+                          value={paymentMethod}
+                          onChange={(e) => setPaymentMethod(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                        >
+                          <option value="Tunai">Tunai</option>
+                          <option value="QRIS">QRIS</option>
+                          <option value="Transfer">Transfer</option>
+                          <option value="E-Wallet">E-Wallet</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#7A6352] mb-1">Uang Diterima</label>
+                        <input
+                          type="number"
+                          placeholder={String(grandTotal)}
+                          value={cashReceived}
+                          onChange={(e) => setCashReceived(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold text-right"
+                        />
+                      </div>
+                    </div>
+
+                    {paymentMethod === "Tunai" && grandTotal > 0 && (
+                      <div className="flex justify-between font-bold text-emerald-700 bg-emerald-50 px-3 py-2 rounded-xl">
+                        <span>Kembalian</span>
+                        <span>{formatRp(changeNum)}</span>
+                      </div>
+                    )}
+
+                    <button
+                      onClick={handleCheckout}
+                      disabled={cart.length === 0}
+                      className="w-full py-3 rounded-xl bg-[#3C2415] hover:bg-[#2B1E16] disabled:opacity-40 text-white font-extrabold text-sm shadow-sm transition"
+                    >
+                      Proses Bayar & Cetak Struk 58mm
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            /* Sub Tab 2: Riwayat Transaksi */
+            <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-3">
+              <h3 className="font-extrabold text-base text-[#2B1E16]">Riwayat Transaksi POS</h3>
+              <div className="space-y-2.5">
+                {data.transactions.map((trx) => {
+                  const sub = (trx.items || []).reduce((s, i) => s + i.price * i.qty, 0);
+                  const tot = Math.max(0, sub - (Number(trx.discount) || 0));
+                  return (
+                    <div
+                      key={trx.id}
+                      className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-xs text-[#2B1E16]">{trx.id}</span>
+                          <span className="text-[11px] px-2 py-0.5 rounded-md bg-[#EFE6DC] font-bold text-[#4A2C1D]">
+                            {trx.channel}
+                          </span>
+                          <span className="text-[11px] text-[#7A6352]">{trx.date} {trx.time}</span>
+                        </div>
+                        <div className="text-xs text-[#5C4536] mt-1">
+                          {(trx.items || [])
+                            .map((i) => `${i.menuName} (${i.packaging}) x${i.qty}`)
+                            .join(", ")}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <div className="text-right">
+                          <div className="font-extrabold text-sm text-[#2B1E16]">{formatRp(tot)}</div>
+                          <div className="text-[10px] text-[#7A6352]">{trx.paymentMethod}</div>
+                        </div>
+                        <button
+                          onClick={() => onOpenReceipt(trx)}
+                          className="px-3 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-bold hover:bg-[#2B1E16]"
+                        >
+                          Cetak Struk 58mm
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Pop-Up Konfigurasi Kemasan, Level Ice & Level Sugar Sebelum Masuk Keranjang */}
+          {configuringMenu && (
+            <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl max-w-md w-full overflow-hidden shadow-2xl border border-[#E8DFD5]">
+                <div className="relative">
+                  <img src={configuringMenu.image} alt={configuringMenu.name} className="w-full h-40 object-cover" />
+                  <button
+                    onClick={() => setConfiguringMenu(null)}
+                    className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/60 text-white font-bold text-sm"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4">
+                  <div>
+                    <h4 className="font-extrabold text-lg text-[#2B1E16]">{configuringMenu.name}</h4>
+                    <p className="text-xs text-[#7A6352]">Platform aktif: <strong>{channel}</strong></p>
+                  </div>
+
+                  {/* Opsi Kemasan */}
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#4A2C1D] mb-1.5">
+                      1. Pilih Jenis Kemasan {configuringMenu.requirePackaging ? "(Wajib)" : ""}
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(configuringMenu.variants || []).map((v) => {
+                        const active = selPackaging === v.packaging;
+                        const pr = getVariantPrice(configuringMenu, v.packaging, channel);
+                        return (
+                          <button
+                            key={v.packaging}
+                            onClick={() => setSelPackaging(v.packaging)}
+                            className={`p-2.5 rounded-xl border text-left transition ${
+                              active
+                                ? "bg-[#3C2415] text-white border-[#3C2415]"
+                                : "bg-[#FAF8F5] text-[#2B1E16] border-[#DFD3C5]"
+                            }`}
+                          >
+                            <div className="text-xs font-extrabold">{v.packaging}</div>
+                            <div className={`text-[11px] font-bold ${active ? "text-[#E7C28B]" : "text-[#7A6352]"}`}>
+                              {formatRp(pr)}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Tampilkan harga produk hanya setelah jenis kemasan dipilih */}
+                  <div className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] flex items-center justify-between">
+                    <span className="text-xs font-bold text-[#7A6352]">Harga Produk ({channel}):</span>
+                    <span className="text-base font-extrabold text-[#3C2415]">
+                      {selPackaging
+                        ? formatRp(getVariantPrice(configuringMenu, selPackaging, channel))
+                        : "Pilih kemasan dahulu"}
+                    </span>
+                  </div>
+
+                  {/* Level Ice: No, Less, Normal */}
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#4A2C1D] mb-1.5">2. Level Ice</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {["No", "Less", "Normal"].map((lvl) => (
+                        <button
+                          key={lvl}
+                          onClick={() => setSelIce(lvl)}
+                          className={`py-2 rounded-xl text-xs font-bold border ${
+                            selIce === lvl
+                              ? "bg-[#C89B63] text-[#2B1E16] border-[#C89B63]"
+                              : "bg-[#FAF8F5] text-[#5C4536] border-[#DFD3C5]"
+                          }`}
+                        >
+                          {lvl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Level Sugar: No, Less, Normal */}
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#4A2C1D] mb-1.5">3. Level Sugar</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {["No", "Less", "Normal"].map((lvl) => (
+                        <button
+                          key={lvl}
+                          onClick={() => setSelSugar(lvl)}
+                          className={`py-2 rounded-xl text-xs font-bold border ${
+                            selSugar === lvl
+                              ? "bg-[#C89B63] text-[#2B1E16] border-[#C89B63]"
+                              : "bg-[#FAF8F5] text-[#5C4536] border-[#DFD3C5]"
+                          }`}
+                        >
+                          {lvl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={handleAddConfiguredToCart}
+                    disabled={!selPackaging}
+                    className="w-full py-3 rounded-xl bg-[#3C2415] hover:bg-[#2B1E16] disabled:opacity-40 text-white font-extrabold text-sm"
+                  >
+                    + Tambahkan ke Keranjang
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODUL 3: MENU & PRODUK
+    // =========================================================================
+    function MenuModule({ data, saveAllState, notify }) {
+      const [selectedCatId, setSelectedCatId] = useState(null);
+      const [newCatName, setNewCatName] = useState("");
+      const [editingCatName, setEditingCatName] = useState("");
+      const [editingMenu, setEditingMenu] = useState(null);
+
+      const selectedCategory = data.categories.find((c) => c.id === selectedCatId);
+
+      const handleAddCategory = (e) => {
+        e.preventDefault();
+        if (!newCatName.trim()) return;
+        const id = "cat-" + Date.now();
+        saveAllState((prev) => ({
+          ...prev,
+          categories: [...prev.categories, { id, name: newCatName.trim() }]
+        }));
+        setNewCatName("");
+        notify("Kategori baru ditambahkan.");
+      };
+
+      const handleRenameCategory = () => {
+        if (!selectedCategory || !editingCatName.trim()) return;
+        saveAllState((prev) => ({
+          ...prev,
+          categories: prev.categories.map((c) =>
+            c.id === selectedCategory.id ? { ...c, name: editingCatName.trim() } : c
+          )
+        }));
+        notify("Nama kategori diperbarui.");
+      };
+
+      const handleDeleteCategory = () => {
+        if (!selectedCategory) return;
+        saveAllState((prev) => ({
+          ...prev,
+          categories: prev.categories.filter((c) => c.id !== selectedCategory.id)
+        }));
+        setSelectedCatId(null);
+        notify("Kategori dihapus.");
+      };
+
+      const openNewMenuForm = (catId) => {
+        setEditingMenu({
+          id: "",
+          sku: "SC-" + Math.floor(100 + Math.random() * 900),
+          name: "",
+          categoryId: catId || data.categories[0]?.id || "cat-sig",
+          requirePackaging: true,
+          image: makePlaceholderImg("Menu Baru", "#4A2C1D"),
+          variants: [
+            { packaging: "Cup 400ml", prices: { Offline: 18000, GoFood: 22000, GrabFood: 22000, ShopeeFood: 21500 } }
+          ]
+        });
+      };
+
+      const handleImageUpload = (file) => {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          setEditingMenu((prev) => ({ ...prev, image: reader.result }));
+        };
+        reader.readAsDataURL(file);
+      };
+
+      const handleSaveMenu = () => {
+        if (!editingMenu || !editingMenu.name.trim()) {
+          notify("Nama menu wajib diisi.");
+          return;
+        }
+        const isNew = !editingMenu.id;
+        const finalMenu = {
+          ...editingMenu,
+          id: isNew ? "menu-" + Date.now() : editingMenu.id
+        };
+
+        saveAllState((prev) => {
+          const nextMenus = isNew
+            ? [...prev.menus, finalMenu]
+            : prev.menus.map((m) => (m.id === finalMenu.id ? finalMenu : m));
+          return { ...prev, menus: nextMenus };
+        });
+        setEditingMenu(null);
+        notify(isNew ? "Menu baru tersimpan." : "Perubahan menu tersimpan.");
+      };
+
+      const handleDeleteMenu = (menuId) => {
+        saveAllState((prev) => ({
+          ...prev,
+          menus: prev.menus.filter((m) => m.id !== menuId)
+        }));
+        notify("Menu dihapus.");
+      };
+
+      return (
+        <div className="space-y-6">
+          {/* Manajemen Kategori Menu */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-extrabold text-[#2B1E16]">Menu & Produk</h2>
+                <p className="text-xs text-[#7A6352]">Klik nama kategori untuk melihat detail, mengedit, atau menambah menu.</p>
+              </div>
+              <form onSubmit={handleAddCategory} className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Nama kategori baru..."
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] text-xs font-semibold"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-extrabold"
+                >
+                  + Kategori
+                </button>
+              </form>
+            </div>
+
+            {/* Daftar Kategori (Hanya Nama Kategori - Klik Masuk Detail) */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {data.categories.map((cat) => {
+                const active = selectedCatId === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    onClick={() => {
+                      setSelectedCatId(active ? null : cat.id);
+                      setEditingCatName(cat.name);
+                    }}
+                    className={`py-3 px-4 rounded-xl border text-sm font-extrabold text-center transition ${
+                      active
+                        ? "bg-[#3C2415] text-white border-[#3C2415]"
+                        : "bg-[#FAF8F5] text-[#2B1E16] border-[#E8DFD5] hover:border-[#C89B63]"
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Detail Kategori Terpilih */}
+            {selectedCategory && (
+              <div className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#E8DFD5] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-1">
+                    <input
+                      type="text"
+                      value={editingCatName}
+                      onChange={(e) => setEditingCatName(e.target.value)}
+                      className="px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white text-xs font-extrabold"
+                    />
+                    <button
+                      onClick={handleRenameCategory}
+                      className="px-3 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-bold"
+                    >
+                      Simpan Nama
+                    </button>
+                    <button
+                      onClick={handleDeleteCategory}
+                      className="px-3 py-2 rounded-xl bg-rose-100 text-rose-800 text-xs font-bold"
+                    >
+                      Hapus Kategori
+                    </button>
+                  </div>
+                  <button
+                    onClick={() => openNewMenuForm(selectedCategory.id)}
+                    className="px-3.5 py-2 rounded-xl bg-[#C89B63] text-[#2B1E16] text-xs font-extrabold"
+                  >
+                    + Tambah Menu di {selectedCategory.name}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Daftar Menu yang Tersimpan */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-base text-[#2B1E16]">
+                Daftar Menu Tersimpan {selectedCategory ? `(${selectedCategory.name})` : "(Semua Kategori)"}
+              </h3>
+              <button
+                onClick={() => openNewMenuForm(selectedCatId || data.categories[0]?.id)}
+                className="px-3.5 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-extrabold"
+              >
+                + Tambah Menu Baru
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {data.menus
+                .filter((m) => (selectedCatId ? m.categoryId === selectedCatId : true))
+                .map((menu) => {
+                  const catName = data.categories.find((c) => c.id === menu.categoryId)?.name || "-";
+                  return (
+                    <div
+                      key={menu.id}
+                      className="rounded-2xl border border-[#E8DFD5] bg-[#FAF8F5] overflow-hidden flex flex-col justify-between"
+                    >
+                      <div>
+                        <img src={menu.image} alt={menu.name} className="w-full h-36 object-cover" />
+                        <div className="p-4 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-white border border-[#E8DFD5] text-[#7A6352]">
+                              {catName}
+                            </span>
+                            <span className="text-[11px] font-bold text-[#7A6352]">
+                              {menu.requirePackaging ? "Wajib Pilih Kemasan" : "Langsung"}
+                            </span>
+                          </div>
+                          <h4 className="font-extrabold text-sm text-[#2B1E16]">{menu.name}</h4>
+                          <div className="space-y-1 pt-1">
+                            {(menu.variants || []).map((v, i) => (
+                              <div key={i} className="flex justify-between text-xs bg-white px-2.5 py-1.5 rounded-lg border border-[#EFE6DC]">
+                                <span className="font-bold text-[#4A2C1D]">{v.packaging}</span>
+                                <span className="font-extrabold text-[#2B1E16]">{formatRp(v.prices?.Offline || 0)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="p-3 bg-white border-t border-[#EFE6DC] grid grid-cols-2 gap-2">
+                        <button
+                          onClick={() => setEditingMenu(JSON.parse(JSON.stringify(menu)))}
+                          className="py-2 rounded-xl bg-[#EFE6DC] hover:bg-[#E2D4C4] text-[#2B1E16] text-xs font-extrabold"
+                        >
+                          Edit Menu
+                        </button>
+                        <button
+                          onClick={() => handleDeleteMenu(menu.id)}
+                          className="py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-extrabold"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+
+          {/* Modal Tambah / Edit Menu */}
+          {editingMenu && (
+            <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-white rounded-2xl max-w-xl w-full p-5 space-y-4 shadow-2xl border border-[#E8DFD5] my-8">
+                <div className="flex items-center justify-between border-b border-[#EFE6DC] pb-3">
+                  <h3 className="font-extrabold text-base text-[#2B1E16]">
+                    {editingMenu.id ? "Edit Menu & Kemasan" : "Tambah Menu Baru"}
+                  </h3>
+                  <button onClick={() => setEditingMenu(null)} className="text-sm font-bold text-[#7A6352]">✕</button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="block font-bold text-[#7A6352] mb-1">Nama Produk</label>
+                    <input
+                      type="text"
+                      value={editingMenu.name}
+                      onChange={(e) => setEditingMenu({ ...editingMenu, name: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-[#7A6352] mb-1">Kategori</label>
+                    <select
+                      value={editingMenu.categoryId}
+                      onChange={(e) => setEditingMenu({ ...editingMenu, categoryId: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] font-bold"
+                    >
+                      {data.categories.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Upload / Edit Foto Menu */}
+                <div className="flex items-center gap-3 p-3 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5]">
+                  <img src={editingMenu.image} alt="Preview" className="w-16 h-16 rounded-xl object-cover border" />
+                  <div className="flex-1 space-y-1.5 text-xs">
+                    <div className="font-bold text-[#4A2C1D]">Foto Produk (Editable)</div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => handleImageUpload(e.target.files?.[0])}
+                      className="block w-full text-[11px]"
+                    />
+                  </div>
+                </div>
+
+                {/* Opsi Kemasan Produk */}
+                <label className="flex items-center gap-2 text-xs font-bold text-[#2B1E16] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingMenu.requirePackaging)}
+                    onChange={(e) => setEditingMenu({ ...editingMenu, requirePackaging: e.target.checked })}
+                  />
+                  Munculkan opsi kemasan di POS (Kasir wajib memilih jenis kemasan sebelum harga muncul)
+                </label>
+
+                {/* Daftar Jenis Kemasan & Harga per Channel */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold text-[#4A2C1D]">Jenis Kemasan & Harga Jual</span>
+                    <button
+                      onClick={() =>
+                        setEditingMenu({
+                          ...editingMenu,
+                          variants: [
+                            ...(editingMenu.variants || []),
+                            { packaging: "Botol 250ml", prices: { Offline: 20000, GoFood: 24000, GrabFood: 24000, ShopeeFood: 23500 } }
+                          ]
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-[#EFE6DC] text-xs font-bold"
+                    >
+                      + Tambah Kemasan
+                    </button>
+                  </div>
+
+                  {(editingMenu.variants || []).map((v, idx) => (
+                    <div key={idx} className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <select
+                          value={v.packaging}
+                          onChange={(e) => {
+                            const copy = [...editingMenu.variants];
+                            copy[idx] = { ...copy[idx], packaging: e.target.value };
+                            setEditingMenu({ ...editingMenu, variants: copy });
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[#DFD3C5] bg-white font-extrabold"
+                        >
+                          {data.packagingTypes.map((pt) => (
+                            <option key={pt} value={pt}>{pt}</option>
+                          ))}
+                        </select>
+                        {editingMenu.variants.length > 1 && (
+                          <button
+                            onClick={() =>
+                              setEditingMenu({
+                                ...editingMenu,
+                                variants: editingMenu.variants.filter((_, i) => i !== idx)
+                              })
+                            }
+                            className="text-rose-700 font-bold"
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {["Offline", "GoFood", "GrabFood", "ShopeeFood"].map((ch) => (
+                          <div key={ch}>
+                            <label className="block text-[10px] font-bold text-[#7A6352]">{ch}</label>
+                            <input
+                              type="number"
+                              value={v.prices?.[ch] || 0}
+                              onChange={(e) => {
+                                const copy = [...editingMenu.variants];
+                                copy[idx] = {
+                                  ...copy[idx],
+                                  prices: { ...copy[idx].prices, [ch]: Number(e.target.value) || 0 }
+                                };
+                                setEditingMenu({ ...editingMenu, variants: copy });
+                              }}
+                              className="w-full px-2 py-1 rounded-lg border border-[#DFD3C5] bg-white font-bold"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-[#EFE6DC]">
+                  <button
+                    onClick={() => setEditingMenu(null)}
+                    className="px-4 py-2 rounded-xl border border-[#DFD3C5] text-xs font-bold"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    onClick={handleSaveMenu}
+                    className="px-4 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-extrabold"
+                  >
+                    Simpan Menu
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODUL 4: RESEP & HPP (TAMPILKAN RESEP, EDIT RESEP & HPP, EDIT MASSAL)
+    // =========================================================================
+    function RecipesModule({ data, saveAllState, notify }) {
+      const [subTab, setSubTab] = useState("view"); // view | edit | bulk
+      const [pkgFilter, setPkgFilter] = useState("ALL");
+      const [catFilter, setCatFilter] = useState("ALL");
+      const [selectedRecipeKey, setSelectedRecipeKey] = useState("");
+      const [popupRecipe, setPopupRecipe] = useState(null);
+
+      // State Edit Massal Bahan
+      const [bulkPkg, setBulkPkg] = useState("Cup 400ml");
+      const [ingSearch, setIngSearch] = useState("");
+      const [bulkIngId, setBulkIngId] = useState(data.ingredients[0]?.id || "");
+      const [bulkAction, setBulkAction] = useState("SET_QTY"); // SET_QTY | ADD_QTY | REPLACE_ING
+      const [bulkQtyVal, setBulkQtyVal] = useState(10);
+      const [bulkReplaceIngId, setBulkReplaceIngId] = useState(data.ingredients[1]?.id || "");
+      const [checkedRecipeKeys, setCheckedRecipeKeys] = useState({});
+
+      // Gabungkan seluruh kombinasi Menu + Kemasan yang ada
+      const allMenuPackageCombos = useMemo(() => {
+        const list = [];
+        data.menus.forEach((m) => {
+          (m.variants || [{ packaging: "Regular", prices: { Offline: 0 } }]).forEach((v) => {
+            const pkg = v.packaging || "Regular";
+            const key = `${m.id}__${pkg}`;
+            const existingRcp = data.recipes.find((r) => r.menuId === m.id && (r.packaging || "Regular") === pkg);
+            const recipeObj = existingRcp || {
+              id: "rcp-" + key,
+              menuId: m.id,
+              packaging: pkg,
+              notes: "",
+              items: []
+            };
+            const hpp = computeRecipeHPP(recipeObj, data.ingredients);
+            const offlinePrice = Number(v.prices?.Offline || 0);
+            list.push({
+              key,
+              menu: m,
+              packaging: pkg,
+              offlinePrice,
+              recipe: recipeObj,
+              hpp
+            });
+          });
+        });
+        return list;
+      }, [data.menus, data.recipes, data.ingredients]);
+
+      const filteredCombos = useMemo(() => {
+        return allMenuPackageCombos.filter((c) => {
+          if (pkgFilter !== "ALL" && c.packaging !== pkgFilter) return false;
+          if (catFilter !== "ALL" && c.menu.categoryId !== catFilter) return false;
+          return true;
+        });
+      }, [allMenuPackageCombos, pkgFilter, catFilter]);
+
+      const activeCombo = useMemo(() => {
+        return filteredCombos.find((c) => c.key === selectedRecipeKey) || filteredCombos[0] || null;
+      }, [filteredCombos, selectedRecipeKey]);
+
+      const upsertRecipe = (menuId, packaging, updaterFn) => {
+        saveAllState((prev) => {
+          const idx = prev.recipes.findIndex((r) => r.menuId === menuId && (r.packaging || "Regular") === packaging);
+          const base =
+            idx > -1
+              ? prev.recipes[idx]
+              : { id: "rcp-" + Date.now(), menuId, packaging, notes: "", items: [] };
+          const updated = updaterFn(base);
+          const nextRecipes =
+            idx > -1
+              ? prev.recipes.map((r, i) => (i === idx ? updated : r))
+              : [...prev.recipes, updated];
+          return { ...prev, recipes: nextRecipes };
+        });
+      };
+
+      const updateOfflinePriceFromRecipe = (menuId, packaging, newPrice) => {
+        saveAllState((prev) => ({
+          ...prev,
+          menus: prev.menus.map((m) => {
+            if (m.id !== menuId) return m;
+            return {
+              ...m,
+              variants: (m.variants || []).map((v) =>
+                v.packaging === packaging
+                  ? { ...v, prices: { ...v.prices, Offline: Number(newPrice) || 0 } }
+                  : v
+              )
+            };
+          })
+        }));
+      };
+
+      // Filter search engine bahan baku untuk Edit Massal
+      const searchedIngredients = useMemo(() => {
+        const q = ingSearch.trim().toLowerCase();
+        if (!q) return data.ingredients;
+        return data.ingredients.filter(
+          (i) =>
+            i.name.toLowerCase().includes(q) ||
+            (i.code || "").toLowerCase().includes(q) ||
+            (i.category || "").toLowerCase().includes(q)
+        );
+      }, [data.ingredients, ingSearch]);
+
+      const bulkTargetCombos = useMemo(() => {
+        return allMenuPackageCombos.filter((c) => c.packaging === bulkPkg);
+      }, [allMenuPackageCombos, bulkPkg]);
+
+      const applyBulkEdit = () => {
+        const targetKeys = Object.keys(checkedRecipeKeys).filter((k) => checkedRecipeKeys[k]);
+        if (targetKeys.length === 0) {
+          notify("Centang minimal 1 menu untuk diperbarui massal.");
+          return;
+        }
+        const selectedIngObj = data.ingredients.find((i) => i.id === bulkIngId);
+
+        saveAllState((prev) => {
+          let nextRecipes = [...prev.recipes];
+          targetKeys.forEach((key) => {
+            const [menuId, packaging] = key.split("__");
+            const idx = nextRecipes.findIndex((r) => r.menuId === menuId && (r.packaging || "Regular") === packaging);
+            const rcp =
+              idx > -1
+                ? { ...nextRecipes[idx], items: [...(nextRecipes[idx].items || [])] }
+                : { id: "rcp-" + key, menuId, packaging, notes: "", items: [] };
+
+            const itemIdx = rcp.items.findIndex((it) => it.ingredientId === bulkIngId);
+            if (bulkAction === "SET_QTY") {
+              if (itemIdx > -1) {
+                rcp.items[itemIdx] = {
+                  ...rcp.items[itemIdx],
+                  ingredientName: selectedIngObj?.name,
+                  qty: Number(bulkQtyVal) || 0
+                };
+              } else {
+                rcp.items.push({
+                  ingredientId: bulkIngId,
+                  ingredientName: selectedIngObj?.name,
+                  qty: Number(bulkQtyVal) || 0
+                });
+              }
+            } else if (bulkAction === "ADD_QTY" && itemIdx > -1) {
+              rcp.items[itemIdx] = {
+                ...rcp.items[itemIdx],
+                qty: Math.max(0, (Number(rcp.items[itemIdx].qty) || 0) + (Number(bulkQtyVal) || 0))
+              };
+            } else if (bulkAction === "REPLACE_ING" && itemIdx > -1) {
+              const repObj = prev.ingredients.find((i) => i.id === bulkReplaceIngId);
+              rcp.items[itemIdx] = {
+                ...rcp.items[itemIdx],
+                ingredientId: bulkReplaceIngId,
+                ingredientName: repObj?.name
+              };
+            }
+
+            if (idx > -1) nextRecipes[idx] = rcp;
+            else nextRecipes.push(rcp);
+          });
+          return { ...prev, recipes: nextRecipes };
+        });
+
+        notify(`Berhasil memperbarui ${targetKeys.length} resep sekaligus!`);
+      };
+
+      return (
+        <div className="space-y-5">
+          {/* Sub Menu 1 Baris Tanpa Icon, Rata Tengah */}
+          <div className="grid grid-cols-3 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8DFD5] shadow-sm">
+            {[
+              { id: "view", label: "Tampilkan Resep" },
+              { id: "edit", label: "Edit Resep & HPP" },
+              { id: "bulk", label: "Edit Massal Bahan" }
+            ].map((t) => (
+              <button
+                key={t.id}
+                onClick={() => setSubTab(t.id)}
+                className={`py-2.5 px-2 rounded-xl text-xs font-extrabold text-center leading-tight flex items-center justify-center transition ${
+                  subTab === t.id ? "bg-[#3C2415] text-white" : "text-[#4A2C1D] hover:bg-[#FAF8F5]"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {/* SUB TAB 1: TAMPILKAN RESEP (THUMBNAIL 3 KOLOM + POP-UP RESEP) */}
+          {subTab === "view" && (
+            <div className="space-y-4">
+              <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5] shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-extrabold text-[#2B1E16]">Katalog Resep Barista</h2>
+                  <p className="text-xs text-[#7A6352]">Pilih kategori kemasan lalu klik kartu menu untuk melihat takaran resep.</p>
+                </div>
+                <select
+                  value={pkgFilter}
+                  onChange={(e) => setPkgFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] text-xs font-extrabold"
+                >
+                  <option value="ALL">Semua Kategori Kemasan</option>
+                  {data.packagingTypes.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Thumbnail 3 Kolom per Baris */}
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+                {filteredCombos.map((c) => (
+                  <div
+                    key={c.key}
+                    onClick={() => setPopupRecipe(c)}
+                    className="bg-white rounded-2xl border border-[#E8DFD5] overflow-hidden shadow-sm hover:border-[#C89B63] cursor-pointer transition flex flex-col"
+                  >
+                    <img src={c.menu.image} alt={c.menu.name} className="w-full h-24 sm:h-32 object-cover" />
+                    <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col justify-between">
+                      <div>
+                        <span className="inline-block text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-[#EFE6DC] text-[#4A2C1D] mb-1">
+                          {c.packaging}
+                        </span>
+                        <div className="font-extrabold text-xs sm:text-sm text-[#2B1E16] line-clamp-2">
+                          {c.menu.name}
+                        </div>
+                      </div>
+                      <div className="mt-2 pt-2 border-t border-[#F3ECE4] flex items-center justify-between text-[11px]">
+                        <span className="text-[#7A6352] font-semibold">{c.recipe.items.length} bahan</span>
+                        <span className="font-extrabold text-[#3C2415]">{formatRp(c.hpp)}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* SUB TAB 2: EDIT RESEP & HPP */}
+          {subTab === "edit" && (
+            <div className="space-y-4">
+              {/* Filter Bertingkat: Kategori Kemasan -> Kategori Menu -> Dropdown Pilihan Menu */}
+              <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5] shadow-sm grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#7A6352] mb-1">1. Kategori Jenis Kemasan</label>
+                  <select
+                    value={pkgFilter}
+                    onChange={(e) => {
+                      setPkgFilter(e.target.value);
+                      setSelectedRecipeKey("");
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] text-xs font-extrabold"
+                  >
+                    <option value="ALL">Semua Jenis Kemasan</option>
+                    {data.packagingTypes.map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#7A6352] mb-1">2. Kategori Menu</label>
+                  <select
+                    value={catFilter}
+                    onChange={(e) => {
+                      setCatFilter(e.target.value);
+                      setSelectedRecipeKey("");
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] text-xs font-extrabold"
+                  >
+                    <option value="ALL">Semua Kategori Menu</option>
+                    {data.categories.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#7A6352] mb-1">3. Pilihan Menu (Header Resep)</label>
+                  <select
+                    value={activeCombo?.key || ""}
+                    onChange={(e) => setSelectedRecipeKey(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#3C2415] bg-[#3C2415] text-white text-xs font-extrabold"
+                  >
+                    {filteredCombos.map((c) => (
+                      <option key={c.key} value={c.key}>
+                        {c.menu.name} — [{c.packaging}]
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {activeCombo && (
+                <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+                  {/* Header Resep & Ringkasan HPP */}
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-2xl bg-[#FAF8F5] border border-[#E8DFD5]">
+                    <div className="flex items-center gap-3.5">
+                      <img src={activeCombo.menu.image} alt={activeCombo.menu.name} className="w-16 h-16 rounded-xl object-cover border" />
+                      <div>
+                        <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-md bg-[#3C2415] text-white">
+                          {activeCombo.packaging}
+                        </span>
+                        <h3 className="text-lg font-extrabold text-[#2B1E16] mt-1">{activeCombo.menu.name}</h3>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3 text-xs">
+                      <div className="bg-white p-2.5 rounded-xl border border-[#E8DFD5]">
+                        <div className="text-[10px] font-bold text-[#7A6352]">Total HPP</div>
+                        <div className="text-sm font-extrabold text-[#3C2415]">{formatRp(activeCombo.hpp)}</div>
+                      </div>
+                      <div className="bg-white p-2.5 rounded-xl border border-[#E8DFD5]">
+                        <div className="text-[10px] font-bold text-[#7A6352]">Harga Jual Offline</div>
+                        <input
+                          type="number"
+                          value={activeCombo.offlinePrice}
+                          onChange={(e) =>
+                            updateOfflinePriceFromRecipe(activeCombo.menu.id, activeCombo.packaging, e.target.value)
+                          }
+                          className="w-24 font-extrabold text-sm text-[#2B1E16] border-b border-[#C89B63] focus:outline-none"
+                        />
+                      </div>
+                      <div className="bg-white p-2.5 rounded-xl border border-[#E8DFD5]">
+                        <div className="text-[10px] font-bold text-[#7A6352]">Gross Margin</div>
+                        <div className="text-sm font-extrabold text-emerald-700">
+                          {activeCombo.offlinePrice > 0
+                            ? (((activeCombo.offlinePrice - activeCombo.hpp) / activeCombo.offlinePrice) * 100).toFixed(1)
+                            : 0}
+                          %
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Tabel Resep & HPP Editable */}
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                          <th className="py-2.5 px-2 font-bold">Nama Bahan Baku</th>
+                          <th className="py-2.5 px-2 font-bold text-right">Takaran</th>
+                          <th className="py-2.5 px-2 font-bold">Satuan</th>
+                          <th className="py-2.5 px-2 font-bold text-right">Harga/Satuan</th>
+                          <th className="py-2.5 px-2 font-bold text-right">Biaya HPP</th>
+                          <th className="py-2.5 px-2 font-bold text-center">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activeCombo.recipe.items.map((item, idx) => {
+                          const resolved = resolveRecipeIngredient(item, data.ingredients);
+                          const subCost = (Number(item.qty) || 0) * resolved.unitCost;
+                          return (
+                            <tr key={idx} className="border-b border-[#F3ECE4]">
+                              <td className="py-2.5 px-2">
+                                <select
+                                  value={resolved.id}
+                                  onChange={(e) => {
+                                    const chosen = data.ingredients.find((x) => x.id === e.target.value);
+                                    upsertRecipe(activeCombo.menu.id, activeCombo.packaging, (rcp) => {
+                                      const copy = [...rcp.items];
+                                      copy[idx] = {
+                                        ...copy[idx],
+                                        ingredientId: e.target.value,
+                                        ingredientName: chosen?.name || ""
+                                      };
+                                      return { ...rcp, items: copy };
+                                    });
+                                  }}
+                                  className="w-full min-w-[180px] px-2.5 py-1.5 rounded-lg border border-[#DFD3C5] bg-[#FAF8F5] font-extrabold text-[#2B1E16]"
+                                >
+                                  {data.ingredients.map((ing) => (
+                                    <option key={ing.id} value={ing.id}>
+                                      {ing.name} ({ing.code})
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="py-2.5 px-2 text-right">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={item.qty}
+                                  onChange={(e) => {
+                                    const val = Number(e.target.value) || 0;
+                                    upsertRecipe(activeCombo.menu.id, activeCombo.packaging, (rcp) => {
+                                      const copy = [...rcp.items];
+                                      copy[idx] = { ...copy[idx], qty: val };
+                                      return { ...rcp, items: copy };
+                                    });
+                                  }}
+                                  className="w-20 px-2 py-1.5 rounded-lg border border-[#DFD3C5] text-right font-extrabold"
+                                />
+                              </td>
+                              <td className="py-2.5 px-2 font-bold text-[#7A6352]">{resolved.unit}</td>
+                              <td className="py-2.5 px-2 text-right">{formatRp(resolved.unitCost)}</td>
+                              <td className="py-2.5 px-2 text-right font-extrabold text-[#3C2415]">{formatRp(subCost)}</td>
+                              <td className="py-2.5 px-2 text-center">
+                                <button
+                                  onClick={() =>
+                                    upsertRecipe(activeCombo.menu.id, activeCombo.packaging, (rcp) => ({
+                                      ...rcp,
+                                      items: rcp.items.filter((_, i) => i !== idx)
+                                    }))
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-bold"
+                                >
+                                  Hapus
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+                    <button
+                      onClick={() => {
+                        const firstIng = data.ingredients[0];
+                        if (!firstIng) return;
+                        upsertRecipe(activeCombo.menu.id, activeCombo.packaging, (rcp) => ({
+                          ...rcp,
+                          items: [...rcp.items, { ingredientId: firstIng.id, ingredientName: firstIng.name, qty: 10 }]
+                        }));
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-extrabold"
+                    >
+                      + Tambah Baris Bahan
+                    </button>
+
+                    <div className="flex-1 sm:max-w-md">
+                      <input
+                        type="text"
+                        placeholder="Catatan cara pembuatan barista..."
+                        value={activeCombo.recipe.notes || ""}
+                        onChange={(e) =>
+                          upsertRecipe(activeCombo.menu.id, activeCombo.packaging, (rcp) => ({
+                            ...rcp,
+                            notes: e.target.value
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* SUB TAB 3: EDIT MASSAL BAHAN BAKU */}
+          {subTab === "bulk" && (
+            <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+              <div>
+                <h3 className="font-extrabold text-base text-[#2B1E16]">Edit Massal Bahan Baku per Kategori Kemasan</h3>
+                <p className="text-xs text-[#7A6352]">Pilih kategori jenis kemasan dulu, cari bahan baku, lalu terapkan perubahan ke menu terpilih.</p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-bold text-[#7A6352] mb-1">1. Kategori Jenis Kemasan</label>
+                  <select
+                    value={bulkPkg}
+                    onChange={(e) => {
+                      setBulkPkg(e.target.value);
+                      setCheckedRecipeKeys({});
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-extrabold"
+                  >
+                    {data.packagingTypes.map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#7A6352] mb-1">2. Search Engine Bahan Baku</label>
+                  <input
+                    type="text"
+                    placeholder="Ketik nama / kode bahan..."
+                    value={ingSearch}
+                    onChange={(e) => setIngSearch(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#7A6352] mb-1">3. Bahan Baku Terpilih</label>
+                  <select
+                    value={bulkIngId}
+                    onChange={(e) => setBulkIngId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#3C2415] bg-white font-extrabold"
+                  >
+                    {searchedIngredients.map((ing) => (
+                      <option key={ing.id} value={ing.id}>
+                        {ing.name} ({ing.unit})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] text-xs">
+                <div>
+                  <label className="block font-bold text-[#7A6352] mb-1">Aksi Edit Massal</label>
+                  <select
+                    value={bulkAction}
+                    onChange={(e) => setBulkAction(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white font-bold"
+                  >
+                    <option value="SET_QTY">Set Takaran Baru / Tambah Bahan</option>
+                    <option value="ADD_QTY">Tambah / Kurangi Takaran (+/-)</option>
+                    <option value="REPLACE_ING">Ganti ke Bahan Baku Lain</option>
+                  </select>
+                </div>
+
+                {bulkAction === "REPLACE_ING" ? (
+                  <div>
+                    <label className="block font-bold text-[#7A6352] mb-1">Bahan Pengganti</label>
+                    <select
+                      value={bulkReplaceIngId}
+                      onChange={(e) => setBulkReplaceIngId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white font-bold"
+                    >
+                      {data.ingredients.map((ing) => (
+                        <option key={ing.id} value={ing.id}>{ing.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block font-bold text-[#7A6352] mb-1">Nilai Takaran</label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={bulkQtyVal}
+                      onChange={(e) => setBulkQtyVal(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white font-extrabold"
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-end">
+                  <button
+                    onClick={applyBulkEdit}
+                    className="w-full py-2.5 rounded-xl bg-[#3C2415] text-white font-extrabold"
+                  >
+                    Terapkan ke Menu Terpilih
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-[#4A2C1D]">Daftar Menu Kemasan {bulkPkg}:</span>
+                  <button
+                    onClick={() => {
+                      const allChecked = bulkTargetCombos.every((c) => checkedRecipeKeys[c.key]);
+                      const next = {};
+                      if (!allChecked) bulkTargetCombos.forEach((c) => (next[c.key] = true));
+                      setCheckedRecipeKeys(next);
+                    }}
+                    className="font-bold text-[#9A662E] underline"
+                  >
+                    Pilih / Batal Semua
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {bulkTargetCombos.map((c) => {
+                    const existingItem = c.recipe.items.find((it) => it.ingredientId === bulkIngId);
+                    const ingObj = data.ingredients.find((i) => i.id === bulkIngId);
+                    return (
+                      <label
+                        key={c.key}
+                        className="flex items-center justify-between p-3 rounded-xl border border-[#E8DFD5] bg-[#FAF8F5] cursor-pointer text-xs"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(checkedRecipeKeys[c.key])}
+                            onChange={(e) =>
+                              setCheckedRecipeKeys({ ...checkedRecipeKeys, [c.key]: e.target.checked })
+                            }
+                          />
+                          <div>
+                            <div className="font-extrabold text-[#2B1E16]">{c.menu.name}</div>
+                            <div className="text-[11px] text-[#7A6352]">
+                              {existingItem
+                                ? `Saat ini: ${existingItem.qty} ${ingObj?.unit || ""}`
+                                : "Belum memakai bahan ini"}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="font-bold text-[#3C2415]">{formatRp(c.hpp)}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* POP-UP KARTU RESEP */}
+          {popupRecipe && (
+            <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+              <div className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl border border-[#E8DFD5] my-6">
+                <div className="bg-[#3C2415] text-white p-4 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <img src={popupRecipe.menu.image} alt={popupRecipe.menu.name} className="w-12 h-12 rounded-xl object-cover border border-[#C89B63]" />
+                    <div>
+                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-[#C89B63] text-[#2B1E16]">
+                        {popupRecipe.packaging}
+                      </span>
+                      <h3 className="font-extrabold text-base mt-0.5">{popupRecipe.menu.name}</h3>
+                    </div>
+                  </div>
+                  <button onClick={() => setPopupRecipe(null)} className="text-lg font-bold px-2">✕</button>
+                </div>
+
+                <div className="p-5 space-y-4">
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5]">
+                      <div className="text-[10px] text-[#7A6352] font-bold">Total HPP</div>
+                      <div className="font-extrabold text-sm text-[#3C2415]">{formatRp(popupRecipe.hpp)}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5]">
+                      <div className="text-[10px] text-[#7A6352] font-bold">Harga Offline</div>
+                      <div className="font-extrabold text-sm text-[#2B1E16]">{formatRp(popupRecipe.offlinePrice)}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5]">
+                      <div className="text-[10px] text-[#7A6352] font-bold">Gross Profit</div>
+                      <div className="font-extrabold text-sm text-emerald-700">
+                        {formatRp(popupRecipe.offlinePrice - popupRecipe.hpp)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-xs font-extrabold text-[#4A2C1D] mb-2">Komposisi & Takaran Bahan</div>
+                    <div className="divide-y divide-[#EFE6DC] border border-[#E8DFD5] rounded-xl overflow-hidden">
+                      {popupRecipe.recipe.items.length === 0 ? (
+                        <div className="p-4 text-xs text-center text-[#8E7766]">Belum ada komposisi bahan.</div>
+                      ) : (
+                        popupRecipe.recipe.items.map((it, i) => {
+                          const resolved = resolveRecipeIngredient(it, data.ingredients);
+                          const cost = (Number(it.qty) || 0) * resolved.unitCost;
+                          return (
+                            <div key={i} className="p-3 bg-white flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-extrabold text-xs text-[#2B1E16]">{resolved.name}</div>
+                                <div className="text-[10px] text-[#7A6352]">
+                                  {resolved.code} • Biaya: {formatRp(cost)}
+                                </div>
+                              </div>
+                              <span className="px-3 py-1 rounded-lg bg-[#3C2415] text-white font-extrabold text-xs">
+                                {it.qty} {resolved.unit}
+                              </span>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {popupRecipe.recipe.notes && (
+                    <div className="p-3 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] text-xs">
+                      <div className="font-extrabold text-[#4A2C1D] mb-1">Catatan Penyajian Barista:</div>
+                      <p className="text-[#5C4536] leading-relaxed">{popupRecipe.recipe.notes}</p>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2">
+                    <button
+                      onClick={() => {
+                        setSelectedRecipeKey(popupRecipe.key);
+                        setPopupRecipe(null);
+                        setSubTab("edit");
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#C89B63] text-[#2B1E16] text-xs font-extrabold"
+                    >
+                      Edit Resep Ini
+                    </button>
+                    <button
+                      onClick={() => setPopupRecipe(null)}
+                      className="px-4 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-extrabold"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODUL 5: INVENTORY / STOK & KONVERSI KEMASAN BAHAN
+    // =========================================================================
+    function InventoryModule({ data, saveAllState, notify }) {
+      const [form, setForm] = useState({
+        id: "",
+        code: "",
+        name: "",
+        category: "Kopi",
+        packUnit: "Pouch 1000gr",
+        packQty: 1000,
+        packPrice: 150000,
+        unit: "gr",
+        stock: 1000,
+        minStock: 300
+      });
+      const [mutIngId, setMutIngId] = useState(data.ingredients[0]?.id || "");
+      const [mutType, setMutType] = useState("IN");
+      const [mutQty, setMutQty] = useState(500);
+      const [mutNote, setMutNote] = useState("Pembelian / Restock");
+
+      const unitPricePreview = (Number(form.packPrice) || 0) / Math.max(1, Number(form.packQty) || 1);
+
+      const handleSaveIngredient = (e) => {
+        e.preventDefault();
+        if (!form.name.trim()) {
+          notify("Nama bahan wajib diisi.");
+          return;
+        }
+        const isNew = !form.id;
+        const item = {
+          ...form,
+          id: isNew ? "ing-" + Date.now() : form.id,
+          code: form.code || "BHN-" + Math.floor(100 + Math.random() * 899),
+          packQty: Number(form.packQty) || 1,
+          packPrice: Number(form.packPrice) || 0,
+          stock: Number(form.stock) || 0,
+          minStock: Number(form.minStock) || 0
+        };
+
+        saveAllState((prev) => ({
+          ...prev,
+          ingredients: isNew
+            ? [...prev.ingredients, item]
+            : prev.ingredients.map((i) => (i.id === item.id ? item : i))
+        }));
+
+        setForm({
+          id: "",
+          code: "",
+          name: "",
+          category: "Kopi",
+          packUnit: "Pouch 1000gr",
+          packQty: 1000,
+          packPrice: 150000,
+          unit: "gr",
+          stock: 1000,
+          minStock: 300
+        });
+        notify(isNew ? "Bahan baku baru ditambahkan." : "Data bahan baku diperbarui.");
+      };
+
+      const handleStockMutation = (e) => {
+        e.preventDefault();
+        const q = Number(mutQty) || 0;
+        if (!mutIngId || q <= 0) return;
+        saveAllState((prev) => ({
+          ...prev,
+          ingredients: prev.ingredients.map((ing) => {
+            if (ing.id !== mutIngId) return ing;
+            const nextStock = mutType === "IN" ? Number(ing.stock) + q : Math.max(0, Number(ing.stock) - q);
+            return { ...ing, stock: nextStock };
+          }),
+          stockLogs: [
+            { id: "log-" + Date.now(), date: todayStr(), ingredientId: mutIngId, type: mutType, qty: q, note: mutNote },
+            ...(prev.stockLogs || [])
+          ]
+        }));
+        notify("Mutasi stok berhasil dicatat.");
+      };
+
+      return (
+        <div className="space-y-6">
+          {/* Form Input Jenis Bahan, Satuan Kemasan & Harga */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+            <h2 className="text-lg font-extrabold text-[#2B1E16]">
+              {form.id ? "Edit Bahan Baku" : "Input Jenis Bahan, Satuan Kemasan & Harga"}
+            </h2>
+            <form onSubmit={handleSaveIngredient} className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Nama Bahan</label>
+                <input
+                  type="text"
+                  placeholder="Contoh: Susu UHT"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Jenis / Kategori</label>
+                <input
+                  type="text"
+                  placeholder="Kopi / Dairy / Sirup"
+                  value={form.category}
+                  onChange={(e) => setForm({ ...form, category: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Satuan Kemasan Beli</label>
+                <input
+                  type="text"
+                  placeholder="Pouch 1000gr / Karton 1L"
+                  value={form.packUnit}
+                  onChange={(e) => setForm({ ...form, packUnit: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Harga Beli Kemasan (Rp)</label>
+                <input
+                  type="number"
+                  value={form.packPrice}
+                  onChange={(e) => setForm({ ...form, packPrice: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-extrabold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Isi per Kemasan</label>
+                <input
+                  type="number"
+                  value={form.packQty}
+                  onChange={(e) => setForm({ ...form, packQty: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Satuan Pakai Resep</label>
+                <select
+                  value={form.unit}
+                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                >
+                  <option value="gr">gr</option>
+                  <option value="ml">ml</option>
+                  <option value="pcs">pcs</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Stok Saat Ini ({form.unit})</label>
+                <input
+                  type="number"
+                  value={form.stock}
+                  onChange={(e) => setForm({ ...form, stock: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Minimum Stok ({form.unit})</label>
+                <input
+                  type="number"
+                  value={form.minStock}
+                  onChange={(e) => setForm({ ...form, minStock: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                />
+              </div>
+
+              <div className="col-span-2 sm:col-span-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-[#EFE6DC]">
+                <div className="text-xs font-bold text-[#4A2C1D]">
+                  Konversi Harga Satuan Pakai:{" "}
+                  <span className="text-sm font-extrabold text-[#3C2415]">
+                    {formatRp(unitPricePreview)} / {form.unit}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  {form.id && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm({ id: "", code: "", name: "", category: "Kopi", packUnit: "Pouch 1000gr", packQty: 1000, packPrice: 150000, unit: "gr", stock: 1000, minStock: 300 })
+                      }
+                      className="px-4 py-2 rounded-xl border border-[#DFD3C5] font-bold"
+                    >
+                      Batal Edit
+                    </button>
+                  )}
+                  <button type="submit" className="px-5 py-2 rounded-xl bg-[#3C2415] text-white font-extrabold">
+                    {form.id ? "Simpan Perubahan" : "+ Simpan Bahan Baku"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          {/* Mutasi Stok Masuk / Keluar */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-3">
+            <h3 className="font-extrabold text-sm text-[#2B1E16]">Catat Stok Masuk (Restock) / Stok Keluar (Waste)</h3>
+            <form onSubmit={handleStockMutation} className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+              <select
+                value={mutIngId}
+                onChange={(e) => setMutIngId(e.target.value)}
+                className="col-span-2 sm:col-span-2 px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+              >
+                {data.ingredients.map((i) => (
+                  <option key={i.id} value={i.id}>{i.name} ({i.unit})</option>
+                ))}
+              </select>
+              <select
+                value={mutType}
+                onChange={(e) => setMutType(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+              >
+                <option value="IN">Stok Masuk (+)</option>
+                <option value="OUT">Stok Keluar (-)</option>
+              </select>
+              <input
+                type="number"
+                value={mutQty}
+                onChange={(e) => setMutQty(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-extrabold"
+              />
+              <button type="submit" className="px-4 py-2 rounded-xl bg-[#C89B63] text-[#2B1E16] font-extrabold">
+                Simpan Mutasi
+              </button>
+            </form>
+          </div>
+
+          {/* Tabel Master Bahan Baku */}
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                  <th className="py-2.5 px-2 font-bold">Bahan Baku</th>
+                  <th className="py-2.5 px-2 font-bold">Kemasan Beli</th>
+                  <th className="py-2.5 px-2 font-bold text-right">Harga Beli</th>
+                  <th className="py-2.5 px-2 font-bold text-right">Harga/Satuan</th>
+                  <th className="py-2.5 px-2 font-bold text-right">Sisa Stok</th>
+                  <th className="py-2.5 px-2 font-bold text-center">Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.ingredients.map((ing) => (
+                  <tr key={ing.id} className="border-b border-[#F3ECE4] hover:bg-[#FAF8F5]">
+                    <td className="py-2.5 px-2">
+                      <div className="font-extrabold text-[#2B1E16]">{ing.name}</div>
+                      <div className="text-[10px] text-[#7A6352]">{ing.code} • {ing.category}</div>
+                    </td>
+                    <td className="py-2.5 px-2 font-semibold">{ing.packUnit}</td>
+                    <td className="py-2.5 px-2 text-right">{formatRp(ing.packPrice)}</td>
+                    <td className="py-2.5 px-2 text-right font-bold text-[#3C2415]">
+                      {formatRp(getIngredientUnitCost(ing))}/{ing.unit}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-extrabold">
+                      {Number(ing.stock).toLocaleString("id-ID")} {ing.unit}
+                    </td>
+                    <td className="py-2.5 px-2 text-center">
+                      <button
+                        onClick={() => setForm({ ...ing })}
+                        className="px-2.5 py-1 rounded-lg bg-[#EFE6DC] font-bold text-[#2B1E16]"
+                      >
+                        Edit
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODUL 6: LAPORAN BISNIS & EXPORT CSV
+    // =========================================================================
+    function ReportsModule({ data, notify, onOpenReceipt }) {
+      const exportTransactionsCSV = () => {
+        const headers = ["ID Transaksi", "Tanggal", "Jam", "Channel", "Metode Bayar", "Diskon", "Total Net", "Item"];
+        const rows = data.transactions.map((t) => {
+          const sub = (t.items || []).reduce((s, i) => s + i.price * i.qty, 0);
+          const net = Math.max(0, sub - (Number(t.discount) || 0));
+          const desc = (t.items || []).map((i) => `${i.menuName} (${i.packaging}) x${i.qty}`).join(" | ");
+          return [t.id, t.date, t.time, t.channel, t.paymentMethod, t.discount || 0, net, `"${desc}"`].join(",");
+        });
+        const csv = [headers.join(","), ...rows].join("\n");
+        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `Laporan_Shans_Coffee_${todayStr()}.csv`;
+        a.click();
+        notify("File CSV laporan berhasil diunduh.");
+      };
+
+      const totals = useMemo(() => {
+        let gross = 0;
+        let discount = 0;
+        let hpp = 0;
+        data.transactions.forEach((t) => {
+          discount += Number(t.discount) || 0;
+          (t.items || []).forEach((i) => {
+            gross += i.price * i.qty;
+            hpp += (i.hpp || 0) * i.qty;
+          });
+        });
+        const net = Math.max(0, gross - discount);
+        return { gross, discount, net, hpp, profit: net - hpp };
+      }, [data.transactions]);
+
+      const invValue = useMemo(
+        () => data.ingredients.reduce((s, i) => s + (Number(i.stock) || 0) * getIngredientUnitCost(i), 0),
+        [data.ingredients]
+      );
+
+      return (
+        <div className="space-y-6">
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-extrabold text-[#2B1E16]">Laporan Bisnis & Keuangan</h2>
+              <p className="text-xs text-[#7A6352]">Rekap Laba Rugi aktual, nilai persediaan, dan ekspor laporan CSV.</p>
+            </div>
+            <button
+              onClick={exportTransactionsCSV}
+              className="px-4 py-2.5 rounded-xl bg-[#3C2415] text-white text-xs font-extrabold"
+            >
+              Export Laporan CSV
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5]">
+              <div className="text-xs font-bold text-[#7A6352]">Net Sales (Total)</div>
+              <div className="text-base font-extrabold text-[#2B1E16] mt-1">{formatRp(totals.net)}</div>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5]">
+              <div className="text-xs font-bold text-[#7A6352]">Total HPP</div>
+              <div className="text-base font-extrabold text-amber-800 mt-1">{formatRp(totals.hpp)}</div>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5]">
+              <div className="text-xs font-bold text-[#7A6352]">Gross Profit</div>
+              <div className="text-base font-extrabold text-emerald-700 mt-1">{formatRp(totals.profit)}</div>
+            </div>
+            <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5]">
+              <div className="text-xs font-bold text-[#7A6352]">Nilai Aset Stok</div>
+              <div className="text-base font-extrabold text-[#3C2415] mt-1">{formatRp(invValue)}</div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm overflow-x-auto">
+            <h3 className="font-extrabold text-sm text-[#2B1E16] mb-3">Buku Besar Transaksi Penjualan</h3>
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                  <th className="py-2.5 px-2 font-bold">No. Struk</th>
+                  <th className="py-2.5 px-2 font-bold">Tanggal</th>
+                  <th className="py-2.5 px-2 font-bold">Platform</th>
+                  <th className="py-2.5 px-2 font-bold text-right">Omzet Net</th>
+                  <th className="py-2.5 px-2 font-bold text-right">Profit</th>
+                  <th className="py-2.5 px-2 font-bold text-center">Struk</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.transactions.map((t) => {
+                  const sub = (t.items || []).reduce((s, i) => s + i.price * i.qty, 0);
+                  const cost = (t.items || []).reduce((s, i) => s + (i.hpp || 0) * i.qty, 0);
+                  const net = Math.max(0, sub - (Number(t.discount) || 0));
+                  return (
+                    <tr key={t.id} className="border-b border-[#F3ECE4]">
+                      <td className="py-2.5 px-2 font-bold">{t.id}</td>
+                      <td className="py-2.5 px-2">{t.date} {t.time}</td>
+                      <td className="py-2.5 px-2">{t.channel}</td>
+                      <td className="py-2.5 px-2 text-right font-extrabold">{formatRp(net)}</td>
+                      <td className="py-2.5 px-2 text-right font-bold text-emerald-700">{formatRp(net - cost)}</td>
+                      <td className="py-2.5 px-2 text-center">
+                        <button
+                          onClick={() => onOpenReceipt(t)}
+                          className="px-2.5 py-1 rounded-lg bg-[#EFE6DC] font-bold text-[#2B1E16]"
+                        >
+                          58mm
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODAL PENGATURAN TOKO, LOGO & KONEKSI GOOGLE SPREADSHEET
+    // =========================================================================
+    function StoreSettingsModal({ settings, onClose, onSave, onPullFromSheet }) {
+      const [form, setForm] = useState({ ...settings });
+
+      const handleLogoFile = (file) => {
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => setForm((prev) => ({ ...prev, logoUrl: reader.result }));
+        reader.readAsDataURL(file);
+      };
+
+      return (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl border border-[#E8DFD5] my-6">
+            <div className="flex items-center justify-between border-b border-[#EFE6DC] pb-3">
+              <h3 className="font-extrabold text-base text-[#2B1E16]">Pengaturan Toko, Logo & Google Spreadsheet</h3>
+              <button onClick={onClose} className="text-sm font-bold text-[#7A6352]">✕</button>
+            </div>
+
+            <div className="flex items-center gap-3 p-3 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5]">
+              <img src={form.logoUrl} alt="Logo" className="w-16 h-16 rounded-xl object-cover border" />
+              <div className="flex-1 text-xs space-y-1">
+                <div className="font-extrabold text-[#2B1E16]">Logo Toko (Editable)</div>
+                <input type="file" accept="image/*" onChange={(e) => handleLogoFile(e.target.files?.[0])} className="text-[11px]" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">Nama Toko (Header Struk)</label>
+                <input
+                  type="text"
+                  value={form.storeName}
+                  onChange={(e) => setForm({ ...form, storeName: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-[#7A6352] mb-1">No. WhatsApp / Telp</label>
+                <input
+                  type="text"
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] font-bold"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-[#7A6352] mb-1">Alamat Outlet</label>
+                <input
+                  type="text"
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] font-bold"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-[#7A6352] mb-1">Catatan Bawah Struk (Footer)</label>
+                <input
+                  type="text"
+                  value={form.receiptFooter}
+                  onChange={(e) => setForm({ ...form, receiptFooter: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5]"
+                />
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] space-y-2 text-xs">
+              <div className="font-extrabold text-[#3C2415]">Database Cloud Google Spreadsheet (Apps Script URL)</div>
+              <input
+                type="url"
+                placeholder="https://script.google.com/macros/s/...../exec"
+                value={form.gasWebAppUrl || ""}
+                onChange={(e) => setForm({ ...form, gasWebAppUrl: e.target.value.trim() })}
+                className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white font-mono text-[11px]"
+              />
+              <div className="flex justify-between items-center pt-1">
+                <span className="text-[11px] text-[#7A6352]">Kosongkan jika memakai penyimpanan lokal browser.</span>
+                <button
+                  type="button"
+                  onClick={() => onPullFromSheet(form.gasWebAppUrl)}
+                  className="px-3 py-1.5 rounded-lg bg-[#EFE6DC] font-extrabold text-[#2B1E16]"
+                >
+                  Tarik Data dari Sheet
+                </button>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#EFE6DC]">
+              <button onClick={onClose} className="px-4 py-2 rounded-xl border border-[#DFD3C5] text-xs font-bold">
+                Batal
+              </button>
+              <button onClick={() => onSave(form)} className="px-4 py-2 rounded-xl bg-[#3C2415] text-white text-xs font-extrabold">
+                Simpan Pengaturan
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // =========================================================================
+    // MODAL CETAK STRUK THERMAL 58MM (USB / BROWSER / RAWBT / WEB BLUETOOTH)
+    // =========================================================================
+    function ThermalReceiptModal({ trx, settings, onClose, notify }) {
+      const receiptText = useMemo(() => buildThermalReceiptText(trx, settings), [trx, settings]);
+
+      const handleBrowserPrint58mm = () => {
+        window.print();
+      };
+
+      const handleRawBTPrint = () => {
+        try {
+          const base64 = btoa(unescape(encodeURIComponent(receiptText)));
+          window.location.href = `rawbt:base64,${base64}`;
+          notify("Mengirim perintah cetak ke aplikasi RawBT...");
+        } catch (err) {
+          navigator.clipboard?.writeText(receiptText);
+          notify("Teks struk 32-kolom disalin ke clipboard.");
+        }
+      };
+
+      const handleWebBluetoothPrint = async () => {
+        if (!navigator.bluetooth) {
+          notify("Browser ini belum mendukung Web Bluetooth. Gunakan Cetak Browser 58mm atau RawBT.");
+          return;
+        }
+        try {
+          const device = await navigator.bluetooth.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: ["000018f0-0000-1000-8000-00805f9b34fb"]
+          });
+          const server = await device.gatt.connect();
+          const service = await server.getPrimaryService("000018f0-0000-1000-8000-00805f9b34fb");
+          const characteristic = await service.getCharacteristic("00002af1-0000-1000-8000-00805f9b34fb");
+          const encoder = new TextEncoder();
+          const initCmd = new Uint8Array([0x1b, 0x40]);
+          const dataBytes = encoder.encode(receiptText);
+          const payload = new Uint8Array(initCmd.length + dataBytes.length);
+          payload.set(initCmd);
+          payload.set(dataBytes, initCmd.length);
+
+          for (let i = 0; i < payload.length; i += 20) {
+            await characteristic.writeValue(payload.slice(i, i + 20));
+          }
+          notify("Struk terkirim langsung ke printer Bluetooth 58mm!");
+        } catch (err) {
+          notify("Koneksi Web Bluetooth dibatalkan atau printer tidak merespons.");
+        }
+      };
+
+      const handleCopyText = () => {
+        navigator.clipboard?.writeText(receiptText);
+        notify("Teks struk 32-kolom (58mm) disalin!");
+      };
+
+      return (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl border border-[#E8DFD5]">
+            <div className="flex items-center justify-between border-b border-[#EFE6DC] pb-3">
+              <div>
+                <h3 className="font-extrabold text-base text-[#2B1E16]">Pratinjau Struk Thermal 58mm</h3>
+                <p className="text-[11px] text-[#7A6352]">Area cetak efektif 48mm (32 karakter per baris)</p>
+              </div>
+              <button onClick={onClose} className="text-sm font-bold text-[#7A6352]">✕</button>
+            </div>
+
+            {/* Area Cetak Presisi 58mm */}
+            <div className="flex justify-center bg-[#FAF8F5] p-4 rounded-xl border border-[#E8DFD5]">
+              <pre
+                id="thermal-print-area"
+                className="bg-white text-black p-3 border border-dashed border-gray-400 shadow-sm font-mono text-[11px] leading-snug whitespace-pre overflow-x-auto"
+                style={{ width: "48mm", maxWidth: "100%" }}
+              >
+                {receiptText}
+              </pre>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+              <button
+                onClick={handleBrowserPrint58mm}
+                className="py-2.5 px-3 rounded-xl bg-[#3C2415] text-white font-extrabold"
+              >
+                Cetak 58mm (Browser / USB)
+              </button>
+              <button
+                onClick={handleRawBTPrint}
+                className="py-2.5 px-3 rounded-xl bg-[#C89B63] text-[#2B1E16] font-extrabold"
+              >
+                Cetak Bluetooth (RawBT HP)
+              </button>
+              <button
+                onClick={handleWebBluetoothPrint}
+                className="py-2.5 px-3 rounded-xl bg-[#EFE6DC] text-[#2B1E16] font-extrabold"
+              >
+                Web Bluetooth (BLE 58mm)
+              </button>
+              <button
+                onClick={handleCopyText}
+                className="py-2.5 px-3 rounded-xl border border-[#DFD3C5] text-[#4A2C1D] font-bold"
+              >
+                Salin Teks Struk 32-Kolom
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
