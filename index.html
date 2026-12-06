@@ -365,6 +365,8 @@
         { id: "log-2", date: daysAgoStr(1), ingredientId: "ing-esp", type: "IN", qty: 2000, note: "Roastery Gunung Kawi 50:50" },
         { id: "log-3", date: todayStr(), ingredientId: "ing-ice", type: "OUT", qty: 1500, note: "Kalibrasi & Es Pendingin" }
       ],
+      profitWithdrawals: [],
+      nonCommercialLogs: [],
       transactions: [
         {
           id: "TRX-261205-001",
@@ -535,7 +537,8 @@
       });
 
       const discount = Number(trx.discount) || 0;
-      const grandTotal = Math.max(0, subtotal - discount);
+      const shippingFee = Number(trx.shippingFee) || 0;
+      const grandTotal = Math.max(0, subtotal - discount + shippingFee);
       const paid = Number(trx.cashReceived) || grandTotal;
       const change = Math.max(0, paid - grandTotal);
 
@@ -543,6 +546,9 @@
       lines.push(padLine32("Subtotal", "Rp " + subtotal.toLocaleString("id-ID")));
       if (discount > 0) {
         lines.push(padLine32("Diskon", "-Rp " + discount.toLocaleString("id-ID")));
+      }
+      if (shippingFee > 0) {
+        lines.push(padLine32("Ongkir", "Rp " + shippingFee.toLocaleString("id-ID")));
       }
       lines.push(padLine32("TOTAL", "Rp " + grandTotal.toLocaleString("id-ID")));
       lines.push(padLine32("Bayar (" + trx.paymentMethod + ")", "Rp " + paid.toLocaleString("id-ID")));
@@ -585,7 +591,9 @@
               recipes: Array.isArray(parsed.recipes) && parsed.recipes.length ? parsed.recipes : INITIAL_DATA.recipes,
               categories: Array.isArray(parsed.categories) && parsed.categories.length ? parsed.categories : INITIAL_DATA.categories,
               transactions: Array.isArray(parsed.transactions) ? parsed.transactions : INITIAL_DATA.transactions,
-              stockLogs: Array.isArray(parsed.stockLogs) ? parsed.stockLogs : INITIAL_DATA.stockLogs
+              stockLogs: Array.isArray(parsed.stockLogs) ? parsed.stockLogs : INITIAL_DATA.stockLogs,
+              profitWithdrawals: Array.isArray(parsed.profitWithdrawals) ? parsed.profitWithdrawals : [],
+              nonCommercialLogs: Array.isArray(parsed.nonCommercialLogs) ? parsed.nonCommercialLogs : []
             };
           }
         } catch (e) {
@@ -647,6 +655,8 @@
                 recipes: Array.isArray(json.data.recipes) && json.data.recipes.length ? json.data.recipes : prev.recipes,
                 transactions: Array.isArray(json.data.transactions) ? json.data.transactions : prev.transactions,
                 stockLogs: Array.isArray(json.data.stockLogs) ? json.data.stockLogs : prev.stockLogs,
+                profitWithdrawals: Array.isArray(json.data.profitWithdrawals) ? json.data.profitWithdrawals : (prev.profitWithdrawals || []),
+                nonCommercialLogs: Array.isArray(json.data.nonCommercialLogs) ? json.data.nonCommercialLogs : (prev.nonCommercialLogs || []),
                 settings: { ...prev.settings, ...(json.data.settings || {}), gasWebAppUrl: url }
               };
               dataRef.current = merged;
@@ -891,6 +901,7 @@
             {activeNav === "reports" && (
               <ReportsModule
                 data={data}
+                saveAllState={saveAllState}
                 notify={notify}
                 onOpenReceipt={(trx) => setActiveReceiptTrx(trx)}
               />
@@ -1691,6 +1702,8 @@
       const [selSugar, setSelSugar] = useState("Normal");
       const [cart, setCart] = useState([]);
       const [discount, setDiscount] = useState(0);
+      const [shippingFeeText, setShippingFeeText] = useState("");
+      const [isNonCommercial, setIsNonCommercial] = useState(false);
       const [paymentMethod, setPaymentMethod] = useState("Tunai");
       const [cashReceived, setCashReceived] = useState("");
 
@@ -1801,8 +1814,11 @@
         );
       };
 
+      const parsedShippingFee = Math.max(0, Number(String(shippingFeeText).replace(/[^0-9]/g, "")) || 0);
       const subtotal = cart.reduce((s, it) => s + it.price * it.qty, 0);
-      const grandTotal = Math.max(0, subtotal - (Number(discount) || 0));
+      const grandTotal = isNonCommercial
+        ? 0
+        : Math.max(0, subtotal - (Number(discount) || 0) + parsedShippingFee);
       const paidNum = cashReceived === "" ? grandTotal : Number(cashReceived) || 0;
       const changeNum = Math.max(0, paidNum - grandTotal);
 
@@ -1813,6 +1829,64 @@
         }
         const now = new Date();
         const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+        const itemsClean = cart.map(({ cartId, ...rest }) => rest);
+
+        // Mode Non Komersil (Kebutuhan Pribadi Owner): potong stok sesuai resep, TIDAK masuk transaksi komersil
+        if (isNonCommercial) {
+          const nonComId = "NKM-" + Date.now().toString().slice(-8);
+          saveAllState((prev) => {
+            const deductionMap = {};
+            itemsClean.forEach((it) => {
+              const rcp = prev.recipes.find(
+                (r) => r.menuId === it.menuId && (r.packaging || "Regular") === (it.packaging || "Regular")
+              );
+              if (rcp) {
+                (rcp.items || []).forEach((ri) => {
+                  deductionMap[ri.ingredientId] = (deductionMap[ri.ingredientId] || 0) + (Number(ri.qty) || 0) * it.qty;
+                });
+              }
+            });
+
+            const updatedIngredients = prev.ingredients.map((ing) => {
+              const used = deductionMap[ing.id] || 0;
+              if (!used) return ing;
+              return { ...ing, stock: Math.max(0, Number(ing.stock) - used) };
+            });
+
+            const newStockLogs = Object.entries(deductionMap).map(([ingId, usedQty], idx) => ({
+              id: `log-nkm-${Date.now()}-${idx}`,
+              date: todayStr(),
+              ingredientId: ingId,
+              type: "OUT",
+              qty: usedQty,
+              note: `Non Komersil Owner (${itemsClean.map((x) => `${x.menuName} x${x.qty}`).join(", ")})`
+            }));
+
+            const nonComRecord = {
+              id: nonComId,
+              date: todayStr(),
+              time: timeStr,
+              note: "Kebutuhan Pribadi Owner",
+              items: itemsClean
+            };
+
+            return {
+              ...prev,
+              ingredients: updatedIngredients,
+              stockLogs: [...newStockLogs, ...(prev.stockLogs || [])],
+              nonCommercialLogs: [nonComRecord, ...(prev.nonCommercialLogs || [])]
+            };
+          });
+
+          setCart([]);
+          setDiscount(0);
+          setShippingFeeText("");
+          setCashReceived("");
+          setIsNonCommercial(false);
+          notify("Transaksi Non Komersil selesai (closed) & bahan baku terpotong sesuai resep!");
+          return;
+        }
+
         const newTrx = {
           id: "TRX-" + Date.now().toString().slice(-8),
           date: todayStr(),
@@ -1820,8 +1894,9 @@
           channel,
           paymentMethod,
           discount: Number(discount) || 0,
+          shippingFee: parsedShippingFee,
           cashReceived: paidNum,
-          items: cart.map(({ cartId, ...rest }) => rest)
+          items: itemsClean
         };
 
         // Potong stok bahan baku otomatis berdasarkan resep setiap item yang terjual
@@ -1853,6 +1928,7 @@
 
         setCart([]);
         setDiscount(0);
+        setShippingFeeText("");
         setCashReceived("");
         notify("Transaksi berhasil & stok otomatis terpotong!");
         onOpenReceipt(newTrx);
@@ -1964,12 +2040,30 @@
               {/* Kolom Kanan: Daftar Keranjang & Pembayaran */}
               <div className="lg:col-span-5">
                 <div className="bg-white rounded-2xl p-4 border border-[#E8DFD5] shadow-sm space-y-4 sticky top-4">
-                  <div className="flex items-center justify-between border-b border-[#EFE6DC] pb-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#EFE6DC] pb-3">
                     <h3 className="font-extrabold text-base text-[#2B1E16]">Daftar Keranjang</h3>
-                    <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-[#FAF8F5] text-[#4A2C1D]">
-                      {channel}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setIsNonCommercial((v) => !v)}
+                        className={`text-xs font-extrabold px-2.5 py-1 rounded-lg border transition ${
+                          isNonCommercial
+                            ? "bg-amber-600 text-white border-amber-700 shadow-sm"
+                            : "bg-[#FAF8F5] text-[#4A2C1D] border-[#DFD3C5] hover:bg-[#EFE6DC]"
+                        }`}
+                      >
+                        {isNonCommercial ? "✓ Non Komersil (Owner)" : "Non Komersil"}
+                      </button>
+                      <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-[#FAF8F5] text-[#4A2C1D]">
+                        {channel}
+                      </span>
+                    </div>
                   </div>
+                  {isNonCommercial && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-semibold text-amber-900">
+                      Mode <strong>Non Komersil (Kebutuhan Pribadi Owner)</strong> aktif: stok bahan berkurang sesuai resep, tidak masuk transaksi komersil.
+                    </div>
+                  )}
 
                   {cart.length === 0 ? (
                     <div className="py-10 text-center text-xs text-[#8E7766]">
@@ -2045,66 +2139,89 @@
                     </div>
                   )}
 
-                  {/* Ringkasan & Tombol Bayar */}
+                  {/* Ringkasan & Tombol Bayar / Selesai */}
                   <div className="border-t border-[#EFE6DC] pt-3 space-y-2.5 text-xs">
                     <div className="flex justify-between font-semibold text-[#5C4536]">
                       <span>Subtotal</span>
-                      <span>{formatRp(subtotal)}</span>
+                      <span>{isNonCommercial ? formatRp(0) : formatRp(subtotal)}</span>
                     </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#5C4536]">Diskon (Rp)</span>
-                      <input
-                        type="number"
-                        min="0"
-                        value={discount}
-                        onChange={(e) => setDiscount(e.target.value)}
-                        className="w-28 px-2.5 py-1 rounded-lg border border-[#DFD3C5] text-right font-bold"
-                      />
-                    </div>
+                    {!isNonCommercial && (
+                      <>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#5C4536]">Diskon (Rp)</span>
+                          <input
+                            type="number"
+                            min="0"
+                            value={discount}
+                            onChange={(e) => setDiscount(e.target.value)}
+                            className="w-32 px-2.5 py-1 rounded-lg border border-[#DFD3C5] text-right font-bold"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#5C4536]">Ongkir (Estimasi)</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            placeholder="Contoh: 10000"
+                            value={shippingFeeText}
+                            onChange={(e) => setShippingFeeText(e.target.value)}
+                            className="w-32 px-2.5 py-1 rounded-lg border border-[#DFD3C5] text-right font-bold"
+                          />
+                        </div>
+                      </>
+                    )}
                     <div className="flex justify-between text-sm font-extrabold text-[#2B1E16] pt-1">
                       <span>Total Tagihan</span>
                       <span>{formatRp(grandTotal)}</span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <div>
-                        <label className="block text-[10px] font-bold text-[#7A6352] mb-1">Metode Bayar</label>
-                        <select
-                          value={paymentMethod}
-                          onChange={(e) => setPaymentMethod(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
-                        >
-                          <option value="Tunai">Tunai</option>
-                          <option value="QRIS">QRIS</option>
-                          <option value="Transfer">Transfer</option>
-                          <option value="E-Wallet">E-Wallet</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-[#7A6352] mb-1">Uang Diterima</label>
-                        <input
-                          type="number"
-                          placeholder={String(grandTotal)}
-                          value={cashReceived}
-                          onChange={(e) => setCashReceived(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold text-right"
-                        />
-                      </div>
-                    </div>
+                    {!isNonCommercial && (
+                      <>
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <div>
+                            <label className="block text-[10px] font-bold text-[#7A6352] mb-1">Metode Bayar</label>
+                            <select
+                              value={paymentMethod}
+                              onChange={(e) => setPaymentMethod(e.target.value)}
+                              className="w-full px-2.5 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold"
+                            >
+                              <option value="Tunai">Tunai</option>
+                              <option value="QRIS">QRIS</option>
+                              <option value="Transfer">Transfer</option>
+                              <option value="E-Wallet">E-Wallet</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-[#7A6352] mb-1">Uang Diterima</label>
+                            <input
+                              type="number"
+                              placeholder={String(grandTotal)}
+                              value={cashReceived}
+                              onChange={(e) => setCashReceived(e.target.value)}
+                              className="w-full px-2.5 py-2 rounded-xl border border-[#DFD3C5] bg-[#FAF8F5] font-bold text-right"
+                            />
+                          </div>
+                        </div>
 
-                    {paymentMethod === "Tunai" && grandTotal > 0 && (
-                      <div className="flex justify-between font-bold text-emerald-700 bg-emerald-50 px-3 py-2 rounded-xl">
-                        <span>Kembalian</span>
-                        <span>{formatRp(changeNum)}</span>
-                      </div>
+                        {paymentMethod === "Tunai" && grandTotal > 0 && (
+                          <div className="flex justify-between font-bold text-emerald-700 bg-emerald-50 px-3 py-2 rounded-xl">
+                            <span>Kembalian</span>
+                            <span>{formatRp(changeNum)}</span>
+                          </div>
+                        )}
+                      </>
                     )}
 
                     <button
                       onClick={handleCheckout}
                       disabled={cart.length === 0}
-                      className="w-full py-3 rounded-xl bg-[#3C2415] hover:bg-[#2B1E16] disabled:opacity-40 text-white font-extrabold text-sm shadow-sm transition"
+                      className={`w-full py-3 rounded-xl disabled:opacity-40 text-white font-extrabold text-sm shadow-sm transition ${
+                        isNonCommercial
+                          ? "bg-emerald-700 hover:bg-emerald-800"
+                          : "bg-[#3C2415] hover:bg-[#2B1E16]"
+                      }`}
                     >
-                      Proses Bayar & Cetak Struk 58mm
+                      {isNonCommercial ? "Selesai" : "Proses Bayar & Cetak Struk 58mm"}
                     </button>
                   </div>
                 </div>
@@ -2117,7 +2234,7 @@
               <div className="space-y-2.5">
                 {data.transactions.map((trx) => {
                   const sub = (trx.items || []).reduce((s, i) => s + i.price * i.qty, 0);
-                  const tot = Math.max(0, sub - (Number(trx.discount) || 0));
+                  const tot = Math.max(0, sub - (Number(trx.discount) || 0) + (Number(trx.shippingFee) || 0));
                   return (
                     <div
                       key={trx.id}
@@ -3651,14 +3768,19 @@
     // =========================================================================
     // MODUL 6: LAPORAN BISNIS & EXPORT CSV
     // =========================================================================
-    function ReportsModule({ data, notify, onOpenReceipt }) {
+    function ReportsModule({ data, saveAllState, notify, onOpenReceipt }) {
+      const [subTab, setSubTab] = useState("allocation"); // allocation | production | ledger
+      const [withdrawBucket, setWithdrawBucket] = useState("ownerSalary");
+      const [withdrawAmount, setWithdrawAmount] = useState("");
+      const [withdrawNote, setWithdrawNote] = useState("");
+
       const exportTransactionsCSV = () => {
-        const headers = ["ID Transaksi", "Tanggal", "Jam", "Channel", "Metode Bayar", "Diskon", "Total Net", "Item"];
+        const headers = ["ID Transaksi", "Tanggal", "Jam", "Channel", "Metode Bayar", "Diskon", "Ongkir", "Total Net", "Item"];
         const rows = data.transactions.map((t) => {
           const sub = (t.items || []).reduce((s, i) => s + i.price * i.qty, 0);
-          const net = Math.max(0, sub - (Number(t.discount) || 0));
+          const net = Math.max(0, sub - (Number(t.discount) || 0) + (Number(t.shippingFee) || 0));
           const desc = (t.items || []).map((i) => `${i.menuName} (${i.packaging}) x${i.qty}`).join(" | ");
-          return [t.id, t.date, t.time, t.channel, t.paymentMethod, t.discount || 0, net, `"${desc}"`].join(",");
+          return [t.id, t.date, t.time, t.channel, t.paymentMethod, t.discount || 0, t.shippingFee || 0, net, `"${desc}"`].join(",");
         });
         const csv = [headers.join(","), ...rows].join("\n");
         const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -3673,16 +3795,22 @@
       const totals = useMemo(() => {
         let gross = 0;
         let discount = 0;
+        let shipping = 0;
         let hpp = 0;
         data.transactions.forEach((t) => {
           discount += Number(t.discount) || 0;
+          shipping += Number(t.shippingFee) || 0;
           (t.items || []).forEach((i) => {
-            gross += i.price * i.qty;
-            hpp += (i.hpp || 0) * i.qty;
+            gross += (Number(i.price) || 0) * (Number(i.qty) || 0);
+            hpp += (Number(i.hpp) || 0) * (Number(i.qty) || 0);
           });
         });
-        const net = Math.max(0, gross - discount);
-        return { gross, discount, net, hpp, profit: net - hpp };
+        const net = Math.max(0, gross - discount + shipping);
+        const productNet = Math.max(0, gross - discount);
+        const profit = productNet - hpp;
+        // Modal Bahan = Omset Produk dikurangi Profit (= HPP terpakai)
+        const modalBahan = Math.max(0, productNet - profit);
+        return { gross, discount, shipping, net, productNet, hpp, profit, modalBahan };
       }, [data.transactions]);
 
       const invValue = useMemo(
@@ -3690,12 +3818,118 @@
         [data.ingredients]
       );
 
+      // Split Alokasi Profit & Saldo Tersisa setelah Penarikan Dana
+      const splitCfg = data.settings?.profitSplit || {
+        ownerSalaryPct: 40,
+        depreciationPct: 15,
+        operationalPct: 25
+      };
+      const withdrawals = data.profitWithdrawals || [];
+
+      const allocationBuckets = useMemo(() => {
+        const ownerPct = Number(splitCfg.ownerSalaryPct) || 0;
+        const deprPct = Number(splitCfg.depreciationPct) || 0;
+        const opsPct = Number(splitCfg.operationalPct) || 0;
+        const retainedPct = Math.max(0, 100 - ownerPct - deprPct - opsPct);
+
+        const defs = [
+          { key: "ownerSalary", label: "Gaji Owner", pct: ownerPct, allocated: (totals.profit * ownerPct) / 100 },
+          { key: "depreciation", label: "Penyusutan Alat", pct: deprPct, allocated: (totals.profit * deprPct) / 100 },
+          { key: "operational", label: "Biaya Operasional", pct: opsPct, allocated: (totals.profit * opsPct) / 100 },
+          { key: "retained", label: "Laba Ditahan / Cadangan", pct: retainedPct, allocated: (totals.profit * retainedPct) / 100 }
+        ];
+
+        return defs.map((d) => {
+          const withdrawn = withdrawals
+            .filter((w) => w.bucket === d.key)
+            .reduce((s, w) => s + (Number(w.amount) || 0), 0);
+          const remaining = Math.max(0, d.allocated - withdrawn);
+          return { ...d, withdrawn, remaining };
+        });
+      }, [splitCfg, totals.profit, withdrawals]);
+
+      const handleWithdrawProfit = (e) => {
+        e.preventDefault();
+        const amt = Number(withdrawAmount) || 0;
+        if (amt <= 0) {
+          notify("Masukkan nominal penarikan dana yang valid.");
+          return;
+        }
+        const target = allocationBuckets.find((b) => b.key === withdrawBucket);
+        if (!target) return;
+        if (amt > target.remaining) {
+          notify(`Saldo ${target.label} tidak mencukupi (Tersedia: ${formatRp(target.remaining)}).`);
+          return;
+        }
+        if (!withdrawNote.trim()) {
+          notify("Keterangan penarikan wajib diisi.");
+          return;
+        }
+
+        const now = new Date();
+        const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+        const newRecord = {
+          id: "WD-" + Date.now().toString().slice(-7),
+          date: todayStr(),
+          time: timeStr,
+          bucket: target.key,
+          bucketLabel: target.label,
+          amount: amt,
+          note: withdrawNote.trim()
+        };
+
+        saveAllState((prev) => ({
+          ...prev,
+          profitWithdrawals: [newRecord, ...(prev.profitWithdrawals || [])]
+        }));
+
+        setWithdrawAmount("");
+        setWithdrawNote("");
+        notify(`Penarikan ${formatRp(amt)} dari ${target.label} berhasil dicatat.`);
+      };
+
+      // Riwayat Pembuatan Produk Komersil (Rekap Nama Menu & Jumlah + Detail Transaksi Komersil)
+      const commercialSummary = useMemo(() => {
+        const byMenu = {};
+        const logs = [];
+        data.transactions.forEach((t) => {
+          (t.items || []).forEach((it) => {
+            const key = `${it.menuName}__${it.packaging || "Regular"}`;
+            if (!byMenu[key]) {
+              byMenu[key] = {
+                menuName: it.menuName,
+                packaging: it.packaging || "Regular",
+                totalQty: 0,
+                totalOmzet: 0
+              };
+            }
+            const q = Number(it.qty) || 0;
+            byMenu[key].totalQty += q;
+            byMenu[key].totalOmzet += (Number(it.price) || 0) * q;
+
+            logs.push({
+              trxId: t.id,
+              date: t.date,
+              time: t.time,
+              channel: t.channel,
+              menuName: it.menuName,
+              packaging: it.packaging || "Regular",
+              qty: q
+            });
+          });
+        });
+        return {
+          aggregated: Object.values(byMenu).sort((a, b) => b.totalQty - a.totalQty),
+          logs
+        };
+      }, [data.transactions]);
+
       return (
         <div className="space-y-6">
           <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-xl font-extrabold text-[#2B1E16]">Laporan Bisnis & Keuangan</h2>
-              <p className="text-xs text-[#7A6352]">Rekap Laba Rugi aktual, nilai persediaan, dan ekspor laporan CSV.</p>
+              <p className="text-xs text-[#7A6352]">Modal bahan, split alokasi profit & penarikan dana, riwayat produk komersil, dan buku besar.</p>
             </div>
             <button
               onClick={exportTransactionsCSV}
@@ -3705,14 +3939,18 @@
             </button>
           </div>
 
+          {/* Ringkasan KPI Utama */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5]">
-              <div className="text-xs font-bold text-[#7A6352]">Net Sales (Total)</div>
+              <div className="text-xs font-bold text-[#7A6352]">Total Omzet (Net)</div>
               <div className="text-base font-extrabold text-[#2B1E16] mt-1">{formatRp(totals.net)}</div>
+              {totals.shipping > 0 && (
+                <div className="text-[10px] text-[#7A6352] mt-0.5">Termasuk Ongkir: {formatRp(totals.shipping)}</div>
+              )}
             </div>
             <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5]">
-              <div className="text-xs font-bold text-[#7A6352]">Total HPP</div>
-              <div className="text-base font-extrabold text-amber-800 mt-1">{formatRp(totals.hpp)}</div>
+              <div className="text-xs font-bold text-[#7A6352]">Modal Bahan (Omset - Profit)</div>
+              <div className="text-base font-extrabold text-amber-800 mt-1">{formatRp(totals.modalBahan)}</div>
             </div>
             <div className="bg-white p-4 rounded-2xl border border-[#E8DFD5]">
               <div className="text-xs font-bold text-[#7A6352]">Gross Profit</div>
@@ -3724,45 +3962,278 @@
             </div>
           </div>
 
-          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm overflow-x-auto">
-            <h3 className="font-extrabold text-sm text-[#2B1E16] mb-3">Buku Besar Transaksi Penjualan</h3>
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
-                  <th className="py-2.5 px-2 font-bold">No. Struk</th>
-                  <th className="py-2.5 px-2 font-bold">Tanggal</th>
-                  <th className="py-2.5 px-2 font-bold">Platform</th>
-                  <th className="py-2.5 px-2 font-bold text-right">Omzet Net</th>
-                  <th className="py-2.5 px-2 font-bold text-right">Profit</th>
-                  <th className="py-2.5 px-2 font-bold text-center">Struk</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.transactions.map((t) => {
-                  const sub = (t.items || []).reduce((s, i) => s + i.price * i.qty, 0);
-                  const cost = (t.items || []).reduce((s, i) => s + (i.hpp || 0) * i.qty, 0);
-                  const net = Math.max(0, sub - (Number(t.discount) || 0));
-                  return (
-                    <tr key={t.id} className="border-b border-[#F3ECE4]">
-                      <td className="py-2.5 px-2 font-bold">{t.id}</td>
-                      <td className="py-2.5 px-2">{t.date} {t.time}</td>
-                      <td className="py-2.5 px-2">{t.channel}</td>
-                      <td className="py-2.5 px-2 text-right font-extrabold">{formatRp(net)}</td>
-                      <td className="py-2.5 px-2 text-right font-bold text-emerald-700">{formatRp(net - cost)}</td>
-                      <td className="py-2.5 px-2 text-center">
-                        <button
-                          onClick={() => onOpenReceipt(t)}
-                          className="px-2.5 py-1 rounded-lg bg-[#EFE6DC] font-bold text-[#2B1E16]"
-                        >
-                          58mm
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          {/* Sub Menu Laporan Bisnis */}
+          <div className="grid grid-cols-3 gap-1.5 bg-white p-1.5 rounded-2xl border border-[#E8DFD5] shadow-sm">
+            {[
+              { id: "allocation", label: "Modal & Alokasi Profit" },
+              { id: "production", label: "Produk Komersil" },
+              { id: "ledger", label: "Buku Besar Transaksi" }
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`py-2.5 px-2 rounded-xl text-xs font-extrabold text-center leading-tight flex items-center justify-center transition ${
+                  subTab === t.id ? "bg-[#3C2415] text-white" : "text-[#4A2C1D] hover:bg-[#FAF8F5]"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
           </div>
+
+          {/* SUB MENU 1: MODAL BAHAN, SPLIT ALOKASI PROFIT & PENARIKAN DANA */}
+          {subTab === "allocation" && (
+            <div className="space-y-5">
+              {/* Kartu Modal Bahan */}
+              <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-bold text-[#7A6352]">Modal Bahan Terpakai (Omset Produk - Profit)</div>
+                  <div className="text-2xl font-extrabold text-[#3C2415] mt-0.5">{formatRp(totals.modalBahan)}</div>
+                  <p className="text-[11px] text-[#7A6352] mt-1">
+                    Dihitung dari Omset Produk ({formatRp(totals.productNet)}) dikurangi Profit ({formatRp(totals.profit)}).
+                  </p>
+                </div>
+                <div className="px-4 py-3 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] text-xs">
+                  <div className="text-[#7A6352] font-bold">Total Dana Profit Tersedia</div>
+                  <div className="text-base font-extrabold text-emerald-700">
+                    {formatRp(allocationBuckets.reduce((s, b) => s + b.remaining, 0))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Split Alokasi Profit (Saldo Awal, Ditarik, Sisa Dana) */}
+              <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+                <div>
+                  <h3 className="font-extrabold text-base text-[#2B1E16]">Split Alokasi Profit & Saldo Dana</h3>
+                  <p className="text-xs text-[#7A6352]">Dana otomatis berkurang setiap kali dilakukan penarikan dari masing-masing pos alokasi.</p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {allocationBuckets.map((b) => (
+                    <div key={b.key} className="p-4 rounded-xl bg-[#FAF8F5] border border-[#E8DFD5] space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-[#3C2415]">{b.label}</span>
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-white border border-[#E8DFD5] text-[#7A6352]">
+                          {b.pct}%
+                        </span>
+                      </div>
+                      <div className="text-lg font-extrabold text-[#2B1E16]">{formatRp(b.remaining)}</div>
+                      <div className="text-[11px] text-[#7A6352] flex justify-between pt-1 border-t border-[#EAE0D5]">
+                        <span>Alokasi: {formatRp(b.allocated)}</span>
+                        <span className="text-rose-700 font-bold">-{formatRp(b.withdrawn)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Form Penarikan Dana */}
+                <form onSubmit={handleWithdrawProfit} className="p-4 rounded-xl bg-[#FAF8F5] border border-[#DFD3C5] space-y-3">
+                  <div className="text-xs font-extrabold text-[#2B1E16]">Tarik Dana dari Split Alokasi Profit</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#7A6352] mb-1">Pos Alokasi Dana</label>
+                      <select
+                        value={withdrawBucket}
+                        onChange={(e) => setWithdrawBucket(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white font-bold"
+                      >
+                        {allocationBuckets.map((b) => (
+                          <option key={b.key} value={b.key}>
+                            {b.label} (Sisa: {formatRp(b.remaining)})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#7A6352] mb-1">Nominal Penarikan (Rp)</label>
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="Contoh: 100000"
+                        value={withdrawAmount}
+                        onChange={(e) => setWithdrawAmount(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white font-extrabold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#7A6352] mb-1">Keterangan Penarikan</label>
+                      <input
+                        type="text"
+                        placeholder="Contoh: Tarik gaji mingguan / Beli seal"
+                        value={withdrawNote}
+                        onChange={(e) => setWithdrawNote(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl border border-[#DFD3C5] bg-white font-semibold"
+                      />
+                    </div>
+                    <div className="flex items-end">
+                      <button
+                        type="submit"
+                        className="w-full py-2 px-4 rounded-xl bg-[#3C2415] hover:bg-[#2B1E16] text-white font-extrabold"
+                      >
+                        Tarik Dana
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+
+              {/* Riwayat Penarikan Dana */}
+              <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm overflow-x-auto">
+                <h3 className="font-extrabold text-sm text-[#2B1E16] mb-3">Riwayat Penarikan Dana</h3>
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                      <th className="py-2.5 px-2 font-bold">ID / Waktu</th>
+                      <th className="py-2.5 px-2 font-bold">Pos Alokasi</th>
+                      <th className="py-2.5 px-2 font-bold">Keterangan</th>
+                      <th className="py-2.5 px-2 font-bold text-right">Nominal Ditarik</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {withdrawals.length === 0 ? (
+                      <tr>
+                        <td colSpan="4" className="py-4 text-center text-[#8E7766]">Belum ada riwayat penarikan dana.</td>
+                      </tr>
+                    ) : (
+                      withdrawals.map((w) => (
+                        <tr key={w.id} className="border-b border-[#F3ECE4] hover:bg-[#FAF8F5]">
+                          <td className="py-2.5 px-2 font-bold text-[#2B1E16]">
+                            <div>{w.id}</div>
+                            <div className="text-[10px] text-[#7A6352]">{w.date} {w.time}</div>
+                          </td>
+                          <td className="py-2.5 px-2">
+                            <span className="px-2 py-0.5 rounded-md bg-[#EFE6DC] text-[#4A2C1D] font-bold">
+                              {w.bucketLabel}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 font-semibold text-[#2B1E16]">{w.note}</td>
+                          <td className="py-2.5 px-2 text-right font-extrabold text-rose-700">
+                            -{formatRp(w.amount)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* SUB MENU 2: RIWAYAT PEMBUATAN PRODUK KOMERSIL (NAMA MENU & JUMLAH) */}
+          {subTab === "production" && (
+            <div className="space-y-5">
+              <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm overflow-x-auto">
+                <div className="mb-3">
+                  <h3 className="font-extrabold text-base text-[#2B1E16]">Rekap Pembuatan Produk Komersil</h3>
+                  <p className="text-xs text-[#7A6352]">Total kuantitas pembuatan setiap menu komersil yang tercatat melalui transaksi POS.</p>
+                </div>
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                      <th className="py-2.5 px-2 font-bold">Nama Menu</th>
+                      <th className="py-2.5 px-2 font-bold">Kemasan</th>
+                      <th className="py-2.5 px-2 font-bold text-right">Jumlah Dibuat</th>
+                      <th className="py-2.5 px-2 font-bold text-right">Total Omzet</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {commercialSummary.aggregated.length === 0 ? (
+                      <tr>
+                        <td colSpan="4" className="py-4 text-center text-[#8E7766]">Belum ada riwayat pembuatan produk komersil.</td>
+                      </tr>
+                    ) : (
+                      commercialSummary.aggregated.map((item, idx) => (
+                        <tr key={idx} className="border-b border-[#F3ECE4] hover:bg-[#FAF8F5]">
+                          <td className="py-2.5 px-2 font-extrabold text-[#2B1E16]">{item.menuName}</td>
+                          <td className="py-2.5 px-2">
+                            <span className="px-2 py-0.5 rounded-md bg-[#EFE6DC] text-[#4A2C1D] font-bold">
+                              {item.packaging}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-extrabold text-[#3C2415]">{item.totalQty} pcs</td>
+                          <td className="py-2.5 px-2 text-right font-bold">{formatRp(item.totalOmzet)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm overflow-x-auto">
+                <h3 className="font-extrabold text-sm text-[#2B1E16] mb-3">Log Detail Pembuatan Produk Komersil</h3>
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                      <th className="py-2.5 px-2 font-bold">Tanggal & Jam</th>
+                      <th className="py-2.5 px-2 font-bold">No. Transaksi</th>
+                      <th className="py-2.5 px-2 font-bold">Nama Menu</th>
+                      <th className="py-2.5 px-2 font-bold">Kemasan</th>
+                      <th className="py-2.5 px-2 font-bold text-right">Jumlah</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {commercialSummary.logs.map((row, idx) => (
+                      <tr key={idx} className="border-b border-[#F3ECE4]">
+                        <td className="py-2.5 px-2">{row.date} {row.time}</td>
+                        <td className="py-2.5 px-2 font-bold">{row.trxId}</td>
+                        <td className="py-2.5 px-2 font-extrabold text-[#2B1E16]">{row.menuName}</td>
+                        <td className="py-2.5 px-2">{row.packaging}</td>
+                        <td className="py-2.5 px-2 text-right font-extrabold">{row.qty}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* SUB MENU 3: BUKU BESAR TRANSAKSI */}
+          {subTab === "ledger" && (
+            <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm overflow-x-auto">
+              <h3 className="font-extrabold text-sm text-[#2B1E16] mb-3">Buku Besar Transaksi Penjualan</h3>
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[#E8DFD5] text-[#7A6352]">
+                    <th className="py-2.5 px-2 font-bold">No. Struk</th>
+                    <th className="py-2.5 px-2 font-bold">Tanggal</th>
+                    <th className="py-2.5 px-2 font-bold">Platform</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Ongkir</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Omzet Net</th>
+                    <th className="py-2.5 px-2 font-bold text-right">Profit</th>
+                    <th className="py-2.5 px-2 font-bold text-center">Struk</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.transactions.map((t) => {
+                    const sub = (t.items || []).reduce((s, i) => s + i.price * i.qty, 0);
+                    const cost = (t.items || []).reduce((s, i) => s + (i.hpp || 0) * i.qty, 0);
+                    const ship = Number(t.shippingFee) || 0;
+                    const productNet = Math.max(0, sub - (Number(t.discount) || 0));
+                    const net = productNet + ship;
+                    return (
+                      <tr key={t.id} className="border-b border-[#F3ECE4]">
+                        <td className="py-2.5 px-2 font-bold">{t.id}</td>
+                        <td className="py-2.5 px-2">{t.date} {t.time}</td>
+                        <td className="py-2.5 px-2">{t.channel}</td>
+                        <td className="py-2.5 px-2 text-right">{ship > 0 ? formatRp(ship) : "-"}</td>
+                        <td className="py-2.5 px-2 text-right font-extrabold">{formatRp(net)}</td>
+                        <td className="py-2.5 px-2 text-right font-bold text-emerald-700">{formatRp(productNet - cost)}</td>
+                        <td className="py-2.5 px-2 text-center">
+                          <button
+                            onClick={() => onOpenReceipt(t)}
+                            className="px-2.5 py-1 rounded-lg bg-[#EFE6DC] font-bold text-[#2B1E16]"
+                          >
+                            58mm
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       );
     }
