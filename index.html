@@ -606,60 +606,118 @@
         setTimeout(() => setToastMsg(""), 3200);
       };
 
-      // Simpan otomatis ke localStorage & Google Spreadsheet (jika URL diisi)
-      const saveAllState = async (updater) => {
-        setData((prev) => {
-          const next = typeof updater === "function" ? updater(prev) : updater;
-          try {
-            localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-          } catch (e) {}
+      const isSavingRef = useRef(false);
+      const dataRef = useRef(data);
+      useEffect(() => {
+        dataRef.current = data;
+      }, [data]);
 
-          const url = next.settings?.gasWebAppUrl;
-          if (url && url.startsWith("https://")) {
-            setSyncStatus("syncing");
-            fetch(url, {
+      const pullFromCloud = async (targetUrl, silent = false) => {
+        const url = (targetUrl || dataRef.current.settings?.gasWebAppUrl || "").trim();
+        if (!url || !url.startsWith("https://")) {
+          if (!silent) notify("URL Web App Google Sheet belum diatur.");
+          return false;
+        }
+        if (isSavingRef.current) return false;
+        try {
+          setSyncStatus("syncing");
+          const res = await fetch(`${url}?t=${Date.now()}`, {
+            method: "GET",
+            redirect: "follow",
+            cache: "no-store"
+          });
+          const json = await res.json();
+          if (json && json.ok && json.data && typeof json.data === "object") {
+            const hasCloudContent =
+              (Array.isArray(json.data.menus) && json.data.menus.length > 0) ||
+              (Array.isArray(json.data.ingredients) && json.data.ingredients.length > 0);
+            if (!hasCloudContent) {
+              setSyncStatus("local");
+              if (!silent) notify("Data di Google Sheet masih kosong.");
+              return false;
+            }
+            setData((prev) => {
+              const merged = {
+                ...prev,
+                ...json.data,
+                categories: Array.isArray(json.data.categories) && json.data.categories.length ? json.data.categories : prev.categories,
+                packagingTypes: Array.isArray(json.data.packagingTypes) && json.data.packagingTypes.length ? json.data.packagingTypes : prev.packagingTypes,
+                ingredients: Array.isArray(json.data.ingredients) && json.data.ingredients.length ? json.data.ingredients : prev.ingredients,
+                menus: Array.isArray(json.data.menus) && json.data.menus.length ? json.data.menus : prev.menus,
+                recipes: Array.isArray(json.data.recipes) && json.data.recipes.length ? json.data.recipes : prev.recipes,
+                transactions: Array.isArray(json.data.transactions) ? json.data.transactions : prev.transactions,
+                stockLogs: Array.isArray(json.data.stockLogs) ? json.data.stockLogs : prev.stockLogs,
+                settings: { ...prev.settings, ...(json.data.settings || {}), gasWebAppUrl: url }
+              };
+              dataRef.current = merged;
+              try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+              } catch (e) {}
+              return merged;
+            });
+            setSyncStatus("synced");
+            if (!silent) notify("Data terbaru dari Google Sheet berhasil dimuat!");
+            return true;
+          } else {
+            setSyncStatus("local");
+            if (!silent) notify("Respons Google Sheet tidak valid.");
+            return false;
+          }
+        } catch (err) {
+          setSyncStatus("error");
+          if (!silent) notify("Gagal menarik data dari Google Sheet.");
+          return false;
+        }
+      };
+
+      // Simpan otomatis ke localStorage & Google Spreadsheet (sekali kirim per aksi)
+      const saveAllState = async (updater) => {
+        const prev = dataRef.current;
+        const next = typeof updater === "function" ? updater(prev) : updater;
+        dataRef.current = next;
+        setData(next);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        } catch (e) {}
+
+        const url = (next.settings?.gasWebAppUrl || "").trim();
+        if (url && url.startsWith("https://")) {
+          isSavingRef.current = true;
+          setSyncStatus("syncing");
+          try {
+            const r = await fetch(url, {
               method: "POST",
               redirect: "follow",
               headers: { "Content-Type": "text/plain;charset=utf-8" },
               body: JSON.stringify({ data: next })
-            })
-              .then((r) => r.json())
-              .then((res) => setSyncStatus(res.ok ? "synced" : "error"))
-              .catch(() => setSyncStatus("error"));
-          } else {
-            setSyncStatus("local");
+            });
+            const res = await r.json();
+            setSyncStatus(res && res.ok ? "synced" : "error");
+          } catch (e) {
+            setSyncStatus("error");
+          } finally {
+            isSavingRef.current = false;
           }
-          return next;
-        });
+        } else {
+          setSyncStatus("local");
+        }
       };
 
-      // Tarik data awal dari Google Spreadsheet saat aplikasi dibuka jika URL sudah dikonfigurasi
+      // Tarik data awal saat dibuka + otomatis tarik ulang saat HP kembali aktif / pindah tab
       useEffect(() => {
-        const url = data.settings?.gasWebAppUrl;
-        if (url && url.startsWith("https://")) {
-          setSyncStatus("syncing");
-          fetch(`${url}?t=${Date.now()}`, { method: "GET", redirect: "follow" })
-            .then((r) => r.json())
-            .then((json) => {
-              if (json && json.ok && json.data && typeof json.data === "object") {
-                setData((prev) => {
-                  const merged = {
-                    ...prev,
-                    ...json.data,
-                    settings: { ...prev.settings, ...(json.data.settings || {}), gasWebAppUrl: url }
-                  };
-                  try {
-                    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-                  } catch (e) {}
-                  return merged;
-                });
-                setSyncStatus("synced");
-              } else {
-                setSyncStatus("local");
-              }
-            })
-            .catch(() => setSyncStatus("error"));
-        }
+        pullFromCloud(dataRef.current.settings?.gasWebAppUrl, true);
+
+        const onVisibilityOrFocus = () => {
+          if (document.visibilityState === "visible") {
+            pullFromCloud(dataRef.current.settings?.gasWebAppUrl, true);
+          }
+        };
+        document.addEventListener("visibilitychange", onVisibilityOrFocus);
+        window.addEventListener("focus", onVisibilityOrFocus);
+        return () => {
+          document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+          window.removeEventListener("focus", onVisibilityOrFocus);
+        };
       }, []);
 
       const navItems = [
@@ -672,7 +730,7 @@
       ];
 
       return (
-        <div className="min-h-screen flex flex-col lg:flex-row bg-[#FAF8F5] text-[#2B1E16]">
+        <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col lg:flex-row bg-[#FAF8F5] text-[#2B1E16]">
           {/* Toast Notifikasi */}
           {toastMsg && (
             <div className="fixed bottom-4 right-4 z-50 bg-[#3C2415] text-[#FAF8F5] px-4 py-3 rounded-xl shadow-lg text-sm font-medium border border-[#C89B63]/40">
@@ -703,12 +761,23 @@
                 </div>
               </div>
             </div>
-            <button
-              onClick={() => setShowStoreModal(true)}
-              className="text-xs px-2.5 py-1.5 rounded-lg bg-[#C89B63] text-[#2B1E16] font-bold"
-            >
-              Pengaturan & DB
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => pullFromCloud(data.settings?.gasWebAppUrl, false)}
+                className="text-xs px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold"
+                title="Sinkronkan data dari Google Sheet"
+              >
+                ↻ Sync
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowStoreModal(true)}
+                className="text-xs px-2.5 py-1.5 rounded-lg bg-[#C89B63] text-[#2B1E16] font-bold"
+              >
+                DB
+              </button>
+            </div>
           </header>
 
           {/* Overlay Sidebar Mobile */}
@@ -798,7 +867,7 @@
           </aside>
 
           {/* Konten Utama */}
-          <main className="flex-1 p-4 md:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          <main className="flex-1 min-w-0 p-3 sm:p-4 md:p-6 lg:p-8 max-w-7xl w-full mx-auto">
             {activeNav === "dashboard" && (
               <DashboardModule data={data} saveAllState={saveAllState} notify={notify} />
             )}
@@ -838,32 +907,7 @@
                 setShowStoreModal(false);
                 notify("Pengaturan toko & database disimpan.");
               }}
-              onPullFromSheet={async (url) => {
-                if (!url || !url.startsWith("https://")) {
-                  notify("Masukkan URL Web App Apps Script (https://...) terlebih dahulu.");
-                  return;
-                }
-                try {
-                  setSyncStatus("syncing");
-                  const res = await fetch(`${url}?t=${Date.now()}`, { method: "GET", redirect: "follow" });
-                  const json = await res.json();
-                  if (json.ok && json.data) {
-                    saveAllState((prev) => ({
-                      ...prev,
-                      ...json.data,
-                      settings: { ...prev.settings, ...(json.data.settings || {}), gasWebAppUrl: url }
-                    }));
-                    setSyncStatus("synced");
-                    notify("Berhasil menarik data terbaru dari Google Spreadsheet!");
-                  } else {
-                    setSyncStatus("error");
-                    notify("Spreadsheet masih kosong atau respons tidak valid.");
-                  }
-                } catch (err) {
-                  setSyncStatus("error");
-                  notify("Gagal terhubung ke Google Spreadsheet. Pastikan akses Web App = Anyone.");
-                }
-              }}
+              onPullFromSheet={(url) => pullFromCloud(url, false)}
             />
           )}
 
@@ -3341,6 +3385,7 @@
         stock: 1000,
         minStock: 300
       });
+      const formRef = useRef(null);
       const [mutIngId, setMutIngId] = useState(data.ingredients[0]?.id || "");
       const [mutType, setMutType] = useState("IN");
       const [mutQty, setMutQty] = useState(500);
@@ -3409,7 +3454,7 @@
       return (
         <div className="space-y-6">
           {/* Form Input Jenis Bahan, Satuan Kemasan & Harga */}
-          <div className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
+          <div ref={formRef} className="bg-white rounded-2xl p-5 border border-[#E8DFD5] shadow-sm space-y-4">
             <h2 className="text-lg font-extrabold text-[#2B1E16]">
               {form.id ? "Edit Bahan Baku" : "Input Jenis Bahan, Satuan Kemasan & Harga"}
             </h2>
@@ -3583,8 +3628,13 @@
                     </td>
                     <td className="py-2.5 px-2 text-center">
                       <button
-                        onClick={() => setForm({ ...ing })}
-                        className="px-2.5 py-1 rounded-lg bg-[#EFE6DC] font-bold text-[#2B1E16]"
+                        type="button"
+                        onClick={() => {
+                          setForm({ ...ing });
+                          notify(`Mengedit bahan: ${ing.name}`);
+                          setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#3C2415] text-white font-bold"
                       >
                         Edit
                       </button>
